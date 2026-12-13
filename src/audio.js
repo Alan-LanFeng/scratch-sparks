@@ -295,6 +295,14 @@ export function createAudio() {
       tone(783.99, t + 0.2, 0.3, 'triangle', 0.15);
       tone(1174.66, t + 0.32, 0.5, 'triangle', 0.15);
     },
+    // 放出一样新东西：三个往上的音，尾巴上带一点气声
+    feature() {
+      if (!ready()) return;
+      const t = ctx.currentTime;
+      [0, 3, 5].forEach((k, i) => tone(penta(880, k), t + i * 0.07, 0.22, 'triangle', 0.14));
+      tone(220, t, 0.3, 'sine', 0.1, sfx, 0.005, 330);
+      hiss(t + 0.12, 0.32, 5000, 11000, 0.045, 0.8);
+    },
     deny() {
       if (!ready()) return;
       const t = ctx.currentTime;

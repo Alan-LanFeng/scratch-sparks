@@ -1,7 +1,7 @@
 // 刮出火花 · 主程序：把游戏核心、渲染、声音和界面接在一起。
 // 打击感（震屏、顿帧、闪光、冲击波、电弧、飞字、火花）也都在这个文件里，强度在 config.js 的 juice。
 // 数值在 config.js，规则在 rules.js / game.js，画面在 gpu.js（WebGPU）和 fallback.js（Canvas 2D）。
-import { config, juice, tiers, goal, upgrades, edgeNames, foils } from './config.js';
+import { config, juice, tiers, goal, upgrades, edgeNames, foils, unlocks } from './config.js';
 import { createGame } from './game.js';
 import { fmt, winChance, upgradeCost, scratchRadius, scratchStrength, comboMult, LINES } from './rules.js';
 import { drawFace, iconDataUrl, BADGE } from './faces.js';
@@ -13,6 +13,7 @@ import { runLogicTests, saveIsFinite } from './selftest.js';
 const SAVE_KEY = 'sparkscratch.save.v2';
 const PHASES = ['loading', 'ready', 'playing', 'win'];
 const CUR = { power: '电', spark: '火花' };
+const RAILS_W = 236 + 256 + 24;      // 两边的栏加上间隔一共占多宽（和 style.css 里 #app 的三列一致）
 const DOCK_SPACE = 46;      // 卡片下方留给一行提示的高度
 const $ = id => document.getElementById(id);
 const getSdk = () => window.OpenDesignGameSDK;
@@ -22,6 +23,10 @@ const pick = arr => arr[Math.floor(Math.random() * arr.length)];
 const newSeed = () => ((Date.now() & 0x7fffffff) ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0;
 const hexRgb = hex => { const n = parseInt(hex.slice(1), 16); return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255]; };
 const ACID = [0.914, 1, 0.227], CYAN = [0.18, 0.9, 1], PINK = [1, 0.247, 0.643], WHITE = [1, 1, 1];
+const UN = Object.fromEntries(unlocks.map(u => [u.id, u]));
+const TIP_COL = { 新功能: '#e9ff3a', 新玩法: '#ff3fa4', 新升级: '#2ee6ff', 新卡: '#e9ff3a', 新目标: '#ffffff', 小建议: '#b9a8ff' };
+const NARROW = window.matchMedia('(max-width: 900px), (max-height: 520px)');      // 和样式表里手机那一段的条件一样：卡架和升级收在下面两个按钮里
+const CAN_HOVER = window.matchMedia?.('(hover: hover)').matches ?? true;
 const RAINBOW = [PINK, [1, 0.88, 0.29], [0.72, 1, 0.24], CYAN, [0.61, 0.48, 1]];
 
 let canvas = $('game');
@@ -51,8 +56,13 @@ let timers = [];
 let cardFx = null;                              // 桌上这张卡已经放过哪些特效（成对、连线、对决的局）
 let popRoll = null;                             // 结算数字正在往上滚
 let lastScratch = { x: config.cardW / 2, y: config.cardH / 2 };
-let seen = new Set([0]);                        // 已经提示过「买得起了」的卡
-let goalSeen = false, fallbackNoted = false, comboTip = false;
+let goalSeen = false, fallbackNoted = false;
+// 逐步解锁：等这张卡刮完再摆出来的新东西；排队的提示卡和正在显示的那一张；挂着「新」字的东西（键 → 还挂几秒）
+let pending = [];
+const tipQ = [];
+let tip = null;
+const fresh = new Map();
+let wasOpen = { rack: false, shop: false };
 let sparkBudget = 4, lastSparkPulse = 0;
 let toastTimer = 0, saveTimer = 0;
 let renderWhy = '';
@@ -211,10 +221,10 @@ function glowTarget() {
 }
 function markSeen() {
   const sv = game.state.save;
-  seen = new Set([0]);
-  tiers.forEach((t, i) => { if (sv.power >= t.cost || i <= sv.sel || i <= sv.top) seen.add(i); });
   goalSeen = sv.power >= goal.cost || sv.won;
-  comboTip = sv.cards > 20;
+  clearTips();
+  applyUnlocks(true);
+  layout();      // 卡架出没出来，桌面的宽度不一样
 }
 function refreshTitle() {
   const sv = game.state.save;
@@ -315,7 +325,9 @@ function layout() {
   const short = view.h < 520;            // 横着拿的手机：上下很挤，留白收到最小
   const s = $('stage').getBoundingClientRect(), pad = short ? 6 : 14, room = view.w < 700 ? 0.97 : 0.88;
   const boxW = Math.max(120, s.width - pad * 2), boxH = Math.max(75, s.height - pad * 2 - DOCK_SPACE);
-  const k = Math.min(boxW * room / config.cardW, boxH * (short ? 1 : 0.92) / config.cardH, 1.6);
+  let k = Math.min(boxW * room / config.cardW, boxH * (short ? 1 : 0.92) / config.cardH, 1.6);
+  // 开局两边的栏还没出来，桌面是整块的：卡片可以大一些，但不超过栏出来以后的 1.45 倍，免得到时候缩得太猛
+  if (appEl.classList.contains('no-rack') && !NARROW.matches) k = Math.min(k, Math.max(120, boxW - RAILS_W) * room / config.cardW * 1.45);
   rest = { cx: s.left + s.width / 2, cy: s.top + pad + boxH / 2, hw: config.cardW * k / 2, hh: config.cardH * k / 2 };
   const center = el => { const r = el.getBoundingClientRect(); return [(r.left + r.width / 2) * dpr, (r.top + r.height / 2) * dpr]; };
   dest.power = center($('res-power').querySelector('.ico'));
@@ -328,6 +340,7 @@ function layout() {
   combo.style.left = Math.round(rest.cx + rest.hw + 10) + 'px';   // 连击牌贴在卡的右上角
   combo.style.top = Math.round(rest.cy - rest.hh + 14) + 'px';
   dock.style.top = Math.round(rest.cy + rest.hh + 16 - s.top) + 'px';   // 提示紧跟在卡下面
+  appEl.classList.toggle('tight', s.bottom - (rest.cy + rest.hh + 16 + 30) < 96);      // 卡片下面地方小：提示卡收紧一点
 }
 
 // ---------- 粒子 ----------
@@ -425,7 +438,7 @@ function onSpark(n) {
     inFlight.spark = Math.max(0, inFlight.spark - n);
     if (clock - lastSparkPulse > 0.2) { lastSparkPulse = clock; replay($('res-spark'), 'pulse'); }
   });
-  if (sparkBudget < 1) return;
+  if (sparkBudget < 1 || !has('shop')) return;      // 火花的读数还没放出来：照样攒着，只是光点不往那儿飞
   sparkBudget -= 1;
   const d = view.dpr, [x, y] = toPx(lastScratch.x, lastScratch.y), a = rand(0, 6.28), sp = rand(20, 70) * d;
   renderer.spawn(2, x, y, Math.cos(a) * sp, Math.sin(a) * sp, rand(0.5, 0.7), rand(5, 8) * grain(), [...CYAN, 0.95], dest.spark[0], dest.spark[1]);
@@ -541,6 +554,159 @@ function onOpen(e) {
   if (e.order < e.of) setStatus(`${c.data.charged ? '高压卡 · ' : ''}${c.tier.hint}（${e.order}/${e.of}）`);
 }
 
+// ---------- 逐步解锁：哪些东西现在看得见，新放出来的东西怎么提示 ----------
+const has = id => game.has(id);
+function showIf(el, on, pop) {
+  if (!el || el.hidden === !on) return;
+  el.hidden = !on;
+  if (on && pop) replay(el, 'reveal');
+}
+function gate(name, on, el, pop) {
+  const k = 'no-' + name;
+  if (appEl.classList.contains(k) === !on) return;
+  appEl.classList.toggle(k, !on);
+  if (on && pop && el) replay(el, 'reveal');
+}
+// instant：读档、重开时直接摆好；否则新出现的东西带一个进场动画
+function applyUnlocks(instant) {
+  const sv = game.state.save, pop = !instant;
+  gate('rack', has('rack'), NARROW.matches ? tabBtn.rack : $('rack'), pop);
+  gate('shop', has('shop'), NARROW.matches ? tabBtn.shop : $('shop'), pop);
+  gate('spark', has('shop'), $('res-spark'), pop);
+  gate('goal', has('goal'), $('goal'), pop);
+  tierEls.forEach((el, i) => { showIf(el, i <= sv.reach + 1, pop); setClass(el, 'tease', i === sv.reach + 1); });      // 买得起过的都摆出来，后面再露一张当目标
+  for (const kind of Object.keys(upgrades)) showIf(upEls[kind].el, game.upOpen(kind), pop);
+  showIf(autoToggle, has('auto'), pop);
+  showIf(hoverToggle, has('hover'), pop);
+}
+const sideText = at => {
+  if (at === 'goal') return '↑ 上面';
+  if (at === 'combo') return '↗ 卡片右上角';
+  if (at === 'card') return '桌上这张';
+  const rack = at === 'rack' || at === 'tier';
+  return NARROW.matches ? `↓ 点下面的「${rack ? '卡架' : '升级'}」` : rack ? '← 左边的卡架' : '→ 右边';
+};
+function tipTargets(t) {
+  if (t.at === 'goal') return [$('goal')];
+  if (t.at === 'combo' || t.at === 'card') return [];
+  const rack = t.at === 'rack' || t.at === 'tier';
+  const inner = t.at === 'rack' ? [tierEls[1]] : t.at === 'tier' ? [tierEls[t.index]] : t.at === 'auto' ? [autoToggle] : t.at === 'hover' ? [hoverToggle] : (t.ups || []).map(k => upEls[k].el);
+  return NARROW.matches ? [tabBtn[rack ? 'rack' : 'shop'], ...inner] : inner;      // 手机上先得点开下面的按钮
+}
+function setNew(el, on) {
+  if (!el || !!el._nw === on) return;
+  el._nw = on;
+  if (on) { const b = document.createElement('i'); b.className = 'nw'; b.textContent = '新'; el.append(b); } else el.querySelector(':scope > .nw')?.remove();
+}
+const freshEl = key => { const [k, v] = key.split(':'); return k === 'tier' ? tierEls[+v] : k === 'up' ? upEls[v]?.el : v === 'auto' ? autoToggle : hoverToggle; };
+function markFresh(key, sec = 45) { fresh.set(key, sec); }
+function unFresh(key) { if (fresh.delete(key)) setNew(freshEl(key), false); }
+// 小建议（带 ok 的）排在最后：新东西的提示先说，它一摆出来就该有话
+function pushTip(t) { const i = t.ok ? -1 : tipQ.findIndex(x => x.ok); if (i < 0) tipQ.push(t); else tipQ.splice(i, 0, t); }
+function openTip(t) {
+  const el = document.createElement('div');
+  el.className = 'tip';
+  el.style.setProperty('--c', t.col || TIP_COL[t.kind] || '#e9ff3a');
+  const add = (tag, text) => { const n = document.createElement(tag); n.textContent = text; el.appendChild(n); return n; };
+  add('em', t.kind); add('b', t.name); add('span', sideText(t.at)); add('p', t.text);
+  t.bar = add('i', '');
+  $('tips').appendChild(el);
+  t.el = el; t.life = t.time = t.secs || (t.kind === '新升级' || t.kind === '新卡' ? 6.5 : 8.5);
+  t.spots = tipTargets(t).filter(Boolean);
+  for (const x of t.spots) x.classList.add('spot');
+  tip = t;
+  appEl.classList.add('tipping');
+  if (t.ok) { audio.tick(0); after(0.09, () => audio.tick(5)); return; }      // 小建议不是新东西：轻轻响两下，不闪
+  audio.feature();
+  flashScreen(0.1, hexRgb(t.col || TIP_COL[t.kind] || '#e9ff3a'));
+}
+function closeTip() {
+  if (!tip) return;
+  const t = tip;
+  tip = null;
+  appEl.classList.remove('tipping'); setClass(appEl, 'tip-over', false);
+  for (const x of t.spots) x.classList.remove('spot');
+  t.el.classList.add('out');
+  setTimeout(() => t.el.remove(), 300);
+}
+function clearTips() {
+  tipQ.length = 0; pending = [];
+  for (const key of [...fresh.keys()]) unFresh(key);
+  if (tip) { for (const x of tip.spots) x.classList.remove('spot'); tip = null; }
+  appEl.classList.remove('tipping'); setClass(appEl, 'tip-over', false);
+  $('tips').replaceChildren();
+}
+// 一次一张；后面还有排队的，这一张就走快一点。停在设置里、通关画面或者被宿主暂停时不走。
+function updateTips(dt) {
+  const s = game.state, frozen = hostPaused || s.phase !== 'playing' || !$('settings').hidden;
+  if (tip) {
+    // 提示卡要是压到卡片下面那行状态字（矮窗口、提示卡有三行），状态字先让位
+    tip.look = (tip.look || 0) - dt;
+    if (tip.look <= 0) {
+      tip.look = 0.3;
+      const a = $('tips').getBoundingClientRect(), b = $('status').getBoundingClientRect();
+      setClass(appEl, 'tip-over', b.width > 0 && a.top < b.bottom + 3 && a.bottom > b.top && a.left < b.right && a.right > b.left);
+      if (tip.ok && !tip.ok()) tip.life = Math.min(tip.life, 0);      // 小建议说的事玩家已经做了：收起来
+    }
+    if (!frozen) tip.life -= dt * (tipQ.length ? 2 : 1);
+    const k = Math.max(0, tip.life / tip.time).toFixed(3);
+    if (tip.bar._k !== k) { tip.bar._k = k; tip.bar.style.transform = `scaleX(${k})`; }
+    if (tip.life <= 0) closeTip();
+  } else if (tipQ.length && !frozen) {
+    while (tipQ.length && tipQ[0].ok && !tipQ[0].ok()) tipQ.shift();      // 排队的时候玩家已经自己做了：不说了
+    if (tipQ.length) openTip(tipQ.shift());
+  }
+  if (frozen) return;
+  const open = { rack: !NARROW.matches || $('rack').classList.contains('open'), shop: !NARROW.matches || $('shop').classList.contains('open') };
+  // 手机上：抽屉拉开看过、又合上了，里面的「新」字就摘掉
+  const seen = { rack: NARROW.matches && wasOpen.rack && !open.rack, shop: NARROW.matches && wasOpen.shop && !open.shop };
+  wasOpen = open;
+  let rackNew = false, shopNew = false;
+  for (const [key, t] of fresh) {
+    const side = key.startsWith('tier') ? 'rack' : 'shop';
+    if (seen[side] || (open[side] && t <= dt)) { unFresh(key); continue; }
+    if (open[side]) fresh.set(key, t - dt);      // 看得见的时候才倒数
+    setNew(freshEl(key), true);
+    if (side === 'rack') rackNew = true; else shopNew = true;
+  }
+  setNew(tabBtn.rack, rackNew && !open.rack); setNew(tabBtn.shop, shopNew && !open.shop);
+}
+// 新东西等桌上这张卡走了再摆出来（高压卡例外：它就是下一张卡）。摆出来的同时排一张提示卡。
+function flushUnlocks() {
+  if (!pending.length) return;
+  const list = pending;
+  pending = [];
+  applyUnlocks(false);
+  for (const e of list) {
+    if (e.type === 'tier') {
+      const t = tiers[e.index];
+      if (e.index === 1 && tipQ.concat(tip || []).some(x => x.at === 'rack')) continue;      // 「三连」在卡架那张提示卡里已经说了
+      markFresh('tier:' + e.index);
+      replay(tierEls[e.index], 'fresh');
+      pushTip({ kind: '新卡', name: t.name, text: `${fmt(t.cost)} 电一张，第一张必中、至少翻倍。${t.hint}。`, at: 'tier', index: e.index, col: t.inkA });
+      continue;
+    }
+    const u = UN[e.id];
+    for (const k of u.ups || []) markFresh('up:' + k);
+    if (e.id === 'rack' && game.state.save.reach >= 1) markFresh('tier:1');
+    if (e.id === 'auto' || e.id === 'hover') markFresh('tg:' + e.id, 30);
+    if (e.id === 'hover' && (!CAN_HOVER || NARROW.matches)) continue;      // 没有鼠标的设备用不上，不弹提示
+    pushTip({ id: u.id, kind: u.kind, name: u.name, text: u.text || upgrades[u.ups[0]].desc + '。', at: u.at, ups: u.ups });
+  }
+  layout();
+  saveSoon();
+}
+// 第一张卡上的手势：一个圈在卡面上来回刮，刮过一下就收起来
+function updateMark() {
+  const s = game.state, c = s.card, el = $('mark');
+  const on = s.phase === 'playing' && !s.save.hints.scratch && !!c && c.index === 0 && c.state === 'active' && $('settings').hidden;
+  if (el.hidden === on) el.hidden = !on;
+  if (!on) return;
+  const tf = `translate(${rest.cx.toFixed(1)}px,${rest.cy.toFixed(1)}px)`, sw = Math.round(rest.hw * 0.42) + 'px';
+  if (el._tf !== tf) { el._tf = tf; el.style.transform = tf; }
+  if (el._sw !== sw) { el._sw = sw; el.style.setProperty('--sw', sw); }
+}
+
 // ---------- 游戏事件 → 画面和声音 ----------
 function onLand(c) {
   landAt = clock;
@@ -599,7 +765,24 @@ function onResolve(e) {
   if (e.comboUp) {
     replay($('combo'), 'bump');
     audio.combo(e.combo);
-    if (!comboTip) { comboTip = true; toast(`连着刮奖金越来越高，连到第 ${config.comboMax} 张就过载`); }
+  }
+  // 只说一次的两条小建议：卡架出来好几张了还在刮免费的；涂层一遍刮不干净，火花又够升级。
+  // 它们和解锁提示排同一个队（一次只出一张），轮到的时候玩家已经自己做了就不说。
+  const sv = s.save;
+  if (has('rack') && !sv.hints.rack) {
+    if (sv.top > 0) game.noteHint('rack');
+    else if (sv.cards >= 6 && sv.cards > sv.unAt && sv.power >= tiers[1].cost) {      // 这张卡刚放出新东西：先让给它，下一张再说
+      game.noteHint('rack');
+      pushTip({ kind: '小建议', name: `换「${tiers[1].name}」`, at: 'tier', index: 1, secs: 7.5, ok: () => game.state.save.top === 0 && game.state.save.sel === 0,
+        text: `一直刮「${tiers[0].name}」攒得慢。「${tiers[1].name}」${fmt(tiers[1].cost)} 电一张，奖更大；第一张必中，至少翻倍。` });
+    }
+  }
+  const shopTipUp = tip?.id === 'shop' || tipQ.some(t => t.id === 'shop') || pending.some(p => p.id === 'shop');
+  if (has('shop') && !sv.hints.edge && sv.cards > sv.unAt && !shopTipUp && scratchStrength(sv.lv.edge, c.tier.hardness) < 0.999 && sv.spark >= upgradeCost('edge', sv.lv.edge)) {
+    const lv = sv.lv.edge, clean = scratchStrength(lv + 1, c.tier.hardness) >= 0.999;
+    game.noteHint('edge');
+    pushTip({ kind: '小建议', name: `升级「${upgrades.edge.name}」`, at: 'shop', ups: ['edge'], secs: 7.5, ok: () => game.state.save.lv.edge === lv,
+      text: `「${c.tier.name}」涂层硬，一遍只刮掉一部分。花 ${fmt(upgradeCost('edge', lv))} 火花升一级，${clean ? '一遍就能刮开' : '一遍刮掉得更多'}。` });
   }
   saveSoon();
 }
@@ -654,9 +837,12 @@ function handle(e) {
       fx.charge = c.data.charged ? 1 : 0;
       cardFx = newCardFx();
       audio.deal();
-      setStatus(c.data.charged ? `高压卡：这张必中，奖金 ×${config.chargedMult}` : c.tier.hint);
+      setStatus(c.data.charged ? `高压卡：这张必中，奖金 ×${config.chargedMult}` : !s.save.hints.scratch ? '按住卡片来回刮，把涂层刮掉' : c.tier.hint);
+      if (c.index > 0) { unFresh('tier:' + c.index); game.noteHint('rack'); }
+      flushUnlocks();                    // 高压卡是发牌时放出来的，跟着这张卡一起提示
       break;
     }
+    case 'feature': case 'tier': pending.push(e); break;      // 等这张卡走了再摆出来
     case 'land': onLand(e.card); break;
     case 'unlock':                       // 第一次买到更贵的卡：背景多亮一圈霓虹
       flick[e.index] = 0.8;
@@ -664,6 +850,7 @@ function handle(e) {
       toast(`「${tiers[e.index].name}」的霓虹亮了`);
       break;
     case 'stamps':
+      if (!s.save.hints.scratch && e.src !== 'motor') { game.noteHint('scratch'); if (s.card) setStatus(s.card.tier.hint); }
       if (e.src === 'key') for (const st of e.list) st.heat = 0.3;   // 按键整格刮开：余热调暗，免得一整格发白
       renderer.stamp(e.list);
       lastScratch = { x: e.x, y: e.y };
@@ -688,12 +875,15 @@ function handle(e) {
       renderer.clearCard();
       fx.charge = 0; fx.tensionTo = 0;
       cardFx = null;
+      flushUnlocks();
       break;
     case 'upgrade': {
       audio.upgrade();
       const u = upgrades[e.kind];
       toast(e.kind === 'edge' ? `刮片换成${edgeNames[e.level]}的` : e.kind === 'motor' && e.level === 1 ? '小马达装上了，它会自己刮' : `${u.name}升到 ${e.level} 级`);
       replay(upEls[e.kind].el, 'pulse');
+      unFresh('up:' + e.kind);
+      if (tip?.ups?.includes(e.kind)) closeTip();      // 已经买了，提示卡收起来
       saveSoon();
       break;
     }
@@ -704,9 +894,14 @@ function handle(e) {
     case 'toggle':
       if (e.key === 'muted') audio.setMuted(e.value);
       if (e.key === 'calm') applyCalm();
+      unFresh('tg:' + e.key);
       saveSoon();
       break;
-    case 'select': saveSoon(); break;
+    case 'select':
+      unFresh('tier:' + e.index);
+      if (tip && ((tip.at === 'tier' && tip.index === e.index) || (tip.at === 'rack' && e.index === 1))) closeTip();      // 已经换上了，提示卡收起来
+      saveSoon();
+      break;
     case 'queued': toast(`这张刮完就上「${goal.name}」`); break;
     case 'win': onWin(); break;
     case 'resume':
@@ -742,8 +937,8 @@ function begin() {
 }
 function pickTier(i) {
   const s = game.state;
-  if (!tiers[i] || s.phase !== 'playing') return false;
-  if (!game.canAfford(i)) {
+  if (!tiers[i] || s.phase !== 'playing' || (i > 0 && !has('rack')) || i > s.save.reach + 1) return false;
+  if (!game.canAfford(i) || !game.tierOpen(i)) {
     audio.deny();
     replay(tierEls[i], 'shake');
     toast(`还差 ${fmt(tiers[i].cost - s.save.power)} 电才能买「${tiers[i].name}」`);
@@ -762,14 +957,14 @@ function pickTier(i) {
 }
 function buyGoalNow() {
   const s = game.state;
-  if (s.phase !== 'playing') return false;
+  if (s.phase !== 'playing' || (!has('goal') && s.save.power < goal.cost)) return false;
   const r = game.buyGoal();
   if (!r.ok && r.why === 'power') { replay($('goal'), 'shake'); toast(`还差 ${fmt(goal.cost - s.save.power)} 电`); }
   return r.ok;
 }
 function buyUpgrade(kind) {
   const s = game.state, u = upgrades[kind];
-  if (!u) return false;
+  if (!u || !game.upOpen(kind)) return false;
   const cost = upgradeCost(kind, s.save.lv[kind]);
   const r = game.upgrade(kind);
   if (!r.ok && cost != null) { replay(upEls[kind].el, 'shake'); toast(`还差 ${fmt(cost - s.save[u.cur])} ${CUR[u.cur]}`); }
@@ -875,9 +1070,10 @@ function makeToggle(parent, key, label, hint, invert = false) {
   toggleEls.push({ el: b, key, invert });
   return b;
 }
-makeToggle($('toggles'), 'auto', '自动续卡', '刮完自动买下一张');
-makeToggle($('toggles'), 'hover', '免按住', '鼠标移到卡上就刮');
+const autoToggle = makeToggle($('toggles'), 'auto', '自动续卡', '刮完自动买下一张');
+const hoverToggle = makeToggle($('toggles'), 'hover', '免按住', '鼠标移到卡上就刮');
 const motorToggle = makeToggle($('toggles'), 'motorOn', '小马达', '替你自动刮');
+const tabBtn = { rack: $('tabs').querySelector('[data-sheet="rack"]'), shop: $('tabs').querySelector('[data-sheet="shop"]') };
 makeToggle($('setting-list'), 'muted', '声音', '音效和背景音乐', true);
 makeToggle($('setting-list'), 'hover', '免按住', '鼠标移到卡上就刮，不用按着');
 makeToggle($('setting-list'), 'calm', '减弱闪光和震动', '闪光、震屏和顿帧都调轻，粒子也少一些');
@@ -963,13 +1159,7 @@ function updateHud(dt) {
     const can = sv.power >= tiers[i].cost;
     setClass(el, 'sel', i === sv.sel);
     setClass(el, 'poor', !can);
-    setText(el._odds, `中奖率 ${Math.round(winChance(tiers[i], sv.lv.luck) * 100)}%`);
-    if (can && !seen.has(i) && s.phase === 'playing') {   // 第一次买得起：提示一下
-      seen.add(i);
-      audio.unlockTier();
-      toast(`买得起「${tiers[i].name}」了，去卡架换卡`);
-      replay(el, 'fresh');
-    }
+    setText(el._odds, i > sv.reach ? `还差 ${fmt(Math.max(1, tiers[i].cost - sv.power))} 电` : `中奖率 ${Math.round(winChance(tiers[i], sv.lv.luck) * 100)}%`);      // 还没买得起过的那张：写上还差多少
   });
 
   let anyUp = false;
@@ -1000,6 +1190,7 @@ function updateHud(dt) {
     if (t.el._p !== on) { t.el._p = on; t.el.setAttribute('aria-pressed', on); }
   }
   setHidden(motorToggle, sv.lv.motor === 0);
+  setHidden($('toggles'), !(has('auto') || has('hover') || sv.lv.motor > 0));
   setClass($('mute'), 'off', sv.muted);
 
   // 连击牌：平时显示连了几张和加成，过载时显示倍数和剩余时间
@@ -1018,8 +1209,8 @@ function updateHud(dt) {
   setHidden($('primary'), !idle);
   if (idle) {
     const i = game.canAfford(sv.sel) ? sv.sel : 0;
-    setText($('primary'), `买一张「${tiers[i].name}」 · ${tiers[i].cost ? fmt(tiers[i].cost) + ' 电' : '免费'}`);
-    setStatus(sv.auto ? '' : '自动续卡关着，点按钮买下一张');
+    setText($('primary'), `${has('auto') ? '买' : '再来'}一张「${tiers[i].name}」 · ${tiers[i].cost ? fmt(tiers[i].cost) + ' 电' : '免费'}`);
+    setStatus(!has('auto') ? (NARROW.matches ? '点按钮，再来一张' : '点按钮或按空格，再来一张') : sv.auto ? '' : '自动续卡关着，点按钮买下一张');
   }
 }
 
@@ -1140,6 +1331,8 @@ function loop(now) {
   par.x += (px - par.x) * (1 - Math.exp(-rdt * 4));
   par.y += (py - par.y) * (1 - Math.exp(-rdt * 4));
   updateHud(dt);
+  if (!s.card) flushUnlocks();      // 桌上没卡：新东西不用再等
+  updateTips(rdt); updateMark();
 
   // 震屏：画布里整幅画面挪动，界面也跟着轻轻晃
   const shake = jz.trauma * jz.trauma, amp = juice.shakePx * shake + fx.energy * 1.1 * (calm ? 0.3 : 1), t = realTime;
@@ -1192,6 +1385,7 @@ window.__omGame = {
       summary: s.phase === 'win' ? { cards: s.save.cards, seconds: Math.round(s.save.time), best: s.save.best } : null,
       power: s.save.power, spark: s.save.spark, totalPower: s.save.totalPower, cards: s.save.cards, wins: s.save.wins,
       levels: { ...s.save.lv }, selected: tiers[s.save.sel].id, combo: s.combo.n, overload: s.over.t > 0, top: s.save.top, won: s.save.won,
+      unlocked: unlocks.filter(u => has(u.id)).map(u => u.id), reach: s.save.reach, tip: tip ? tip.name : null, tipsWaiting: tipQ.length + pending.length,
       card: c ? { tier: c.tier.id, state: c.state, opened: c.board.openCount, cells: c.data.cells.length, serial: c.data.serial, charged: c.data.charged } : null,
       cardRect: { x: Math.round(rest.cx - rest.hw), y: Math.round(rest.cy - rest.hh), w: Math.round(rest.hw * 2), h: Math.round(rest.hh * 2) },
       renderer: renderer?.kind ?? 'none',
@@ -1226,6 +1420,7 @@ window.__omGame = {
       case 'buyGoal': return buyGoalNow();
       case 'resume': return game.resume();
       case 'restart': return game.reset();
+      case 'unlockAll': game.unlockAll(); clearTips(); applyUnlocks(true); return true;      // 试玩脚本用：跳过逐步解锁
       default: return false;
     }
   },
@@ -1254,7 +1449,7 @@ async function boot() {
   initSdk();
   hydrate();
   await initRenderer();
-  if (game.state.save.cards === 0) markSeen();   // 开局就买得起的卡不用再提示
+  markSeen();
   booted = true;
   $('start').disabled = false;
   setText($('start'), '开始刮');

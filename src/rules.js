@@ -67,8 +67,10 @@ export function expectedReturn(tier, luck = 0) {
   return sum / all;
 }
 
-function rollMult(tier, luck, rng, forceWin) {
-  const list = weightsFor(tier, luck).filter(e => !forceWin || e.m > 0);
+// minMult：至少中这么多倍（每种卡的第一张用，见 game.js）。表里没有这么大的奖就退回「必中」。
+function rollMult(tier, luck, rng, forceWin, minMult = 0) {
+  const all0 = weightsFor(tier, luck), atLeast = minMult > 0 ? all0.filter(e => e.m >= minMult) : [];
+  const list = atLeast.length ? atLeast : all0.filter(e => !forceWin || e.m > 0);
   let all = 0;
   for (const e of list) all += e.w;
   let r = rng.next() * all;
@@ -289,10 +291,10 @@ export function evaluateCard(card) {
 }
 
 // charged：高压卡，必中，奖金乘 config.chargedMult。mult：指定中奖表里的某个倍数（自测和演示用）。
-export function generateCard(tier, { luck = 0, rng, forceWin = false, serial = 0, charged = false, mult = null } = {}) {
+export function generateCard(tier, { luck = 0, rng, forceWin = false, serial = 0, charged = false, mult = null, minMult = 0 } = {}) {
   const unit = tier.cost || 1;
   const fixed = mult != null && tier.table.some(e => e[0] === mult);
-  const m = tier.rule === 'final' ? 1 : fixed ? mult : rollMult(tier, luck, rng, forceWin || charged);
+  const m = tier.rule === 'final' ? 1 : fixed ? mult : rollMult(tier, luck, rng, forceWin || charged, minMult);
   const built = GEN[tier.rule](tier, m, rng, unit);
   const boosted = charged && tier.rule !== 'final';
   const card = {

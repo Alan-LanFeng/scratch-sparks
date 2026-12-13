@@ -1,7 +1,7 @@
-// 刮出火花 · 自测：用固定种子另开几局，把开局、刮卡、结算、连击、过载、保底、高压卡、升级、通关、重开各走一遍。
+// 刮出火花 · 自测：用固定种子另开几局，把开局、刮卡、结算、连击、过载、保底、高压卡、升级、逐步解锁、通关、重开各走一遍。
 // 不碰正在玩的那一局，也不碰 DOM，所以浏览器和 Node 里都能跑。
-import { config, tiers, goal, upgrades } from './config.js';
-import { createGame, normalizeSave, defaultSave } from './game.js';
+import { config, tiers, goal, upgrades, unlocks, upGate, unlockGap } from './config.js';
+import { createGame as newGame, normalizeSave, defaultSave } from './game.js';
 import { makeRng, generateCard, evaluateCard, upgradeCost, expectedReturn, allTiers, winSize } from './rules.js';
 
 const finite = v => typeof v === 'number' && Number.isFinite(v);
@@ -10,10 +10,16 @@ export function saveIsFinite(sv) {
     && Object.values(sv.lv).every(v => finite(v) && v >= 0) && sv.streak.every(v => finite(v) && v >= 0);
 }
 
+// 除了专门测「逐步解锁」的那两项，别的都把功能全放开再测
+function createGame(opts) { const g = newGame(opts); g.unlockAll(); return g; }
 const STEP = 1 / 30;
 function toActive(g) { for (let i = 0; i < 90 && g.state.card?.state === 'enter'; i++) g.tick(STEP); }
 function scratchAll(g) { const c = g.state.card; for (let k = 0; k < c.data.cells.length; k++) g.scratchCell(k); }
 function wait(g, sec) { for (let i = 0; i < sec / STEP; i++) g.tick(STEP); g.drain(); }
+// 把桌上这张卡刮完，等它走掉
+function finishCard(g) { toActive(g); scratchAll(g); for (let i = 0; i < 200 && g.state.card; i++) g.tick(STEP); g.drain(); }
+// 等桌上这张卡走掉（自动续卡开着的话，等到下一张发出来），一路把事件交给 note
+function wait2(g, note) { for (let i = 0; i < 120; i++) { g.tick(STEP); note(); const c = g.state.card; if (!c || c.state === 'enter' || c.state === 'active') break; } }
 
 export function runLogicTests() {
   const out = {};
@@ -22,7 +28,7 @@ export function runLogicTests() {
   };
 
   check('boot_ready_start', () => {
-    const g = createGame({ seed: 11 });
+    const g = newGame({ seed: 11 });
     const before = g.state.phase === 'ready' && g.state.card === null && g.state.save.power === config.startPower;
     const started = g.start();
     const c = g.state.card;
@@ -218,15 +224,83 @@ export function runLogicTests() {
     return { pass: !!queued.queued && onTable && paid && won && resumed && endless && fresh, detail: '买下终局卡 → 刮开通关 → 继续刮 → 重新开始，状态都对' };
   });
 
+  check('starts_simple_and_unlocks_step_by_step', () => {
+    const g = newGame({ seed: 61 }), s = g.state, sv = s.save;
+    g.start(); toActive(g);
+    const seen = [], at = [], newTiers = [];
+    let chargedCard = false;
+    const note = () => { for (const e of g.drain()) { if (e.type === 'feature') { seen.push(e.id); at.push(sv.cards); if (e.id === 'charged') chargedCard = s.card?.data.charged === true; } if (e.type === 'tier') newTiers.push(e.index); } };
+    const firstWins = s.card.data.win === true && s.card.tier.id === tiers[0].id;
+    // 开局：只有免费的试电，别的卡、升级、总闸都点不了
+    sv.power = 1e9; sv.spark = 1e6;
+    const shut = !g.tierOpen(1) && !g.buy(1).ok && !g.select(1) && Object.keys(upgrades).every(k => !g.upOpen(k) && g.upgrade(k).why === 'locked') && Object.keys(sv.un).length === 0;
+    sv.power = config.startPower; sv.spark = 0;
+    const one = () => { toActive(g); scratchAll(g); note(); wait2(g, note); if (!s.card) { g.buy(0); note(); } };
+    one();                                                     // 第 1 张：刮完不会自己上下一张，得点
+    const manual = sv.cards === 1 && !!s.card && s.card.state !== 'resolved' && s.combo.n === 0 && seen.length === 0;
+    one();
+    const rack = seen.join() === 'rack' && g.tierOpen(1) && newTiers.length === 0 && sv.reach >= 1 && !g.tierOpen(sv.reach + 1);
+    let noCombo = true, noCharged = true, autoAt = 0;
+    for (let i = 0; i < 40 && sv.cards < 40; i++) {
+      if (!seen.includes('combo') && s.combo.n > 0) noCombo = false;
+      if (!seen.includes('charged') && s.card?.data.charged) noCharged = false;
+      sv.spark += 30; sv.totalPower += 60;                     // 让带资源条件的那几项也按张数放出来
+      one();
+      if (!autoAt && seen.includes('auto')) autoAt = sv.cards;
+    }
+    // 按张数放的那几样，先后和表里一样；「总闸」看的是电，可以插在中间。每样只出现一次。
+    const byCards = unlocks.filter(u => u.when.cards != null).map(u => u.id);
+    const inOrder = seen.filter(id => byCards.includes(id)).join() === byCards.join() && unlocks.every(u => seen.filter(id => id === u.id).length === 1);
+    const autoOk = autoAt > 0 && s.card != null;                // 「自动续卡」放出来以后，下一张自己上
+    const spaced = at.every((c, i) => i === 0 || c - at[i - 1] >= unlockGap);
+    const chargedAt = at[seen.indexOf('charged')];
+    const opened = Object.keys(upgrades).every(k => g.upOpen(k)) && sv.un.goal === 1;
+    const covered = Object.keys(upgrades).every(k => unlocks.some(u => u.id === upGate[k]));
+    const why = Object.entries({ firstWins, shut, manual, rack, noCombo, noCharged, inOrder, spaced, opened, covered, autoOk, chargedCard, charged: chargedAt >= 18 }).filter(([, v]) => !v).map(([k]) => k).join();
+    return { pass: !why, detail: why ? `没过：${why}（${seen.join()} @ ${at.join()}）` : `第一张必中；开局只能刮试电；依次放出 ${seen.join(' → ')}（刮完第 ${at.join('、')} 张时），每样只提示一次` };
+  });
+
+  check('first_card_of_each_kind_wins', () => {
+    let firstWins = 0, laterLosses = 0, n = 0;
+    for (let seed = 1; seed <= 6; seed++) {
+      const g = createGame({ seed: 700 + seed }), s = g.state;
+      s.save.auto = false; s.save.power = 1e9;
+      g.start();
+      for (let i = 0; i < tiers.length; i++) {
+        if (i > 0) { finishCard(g); g.buy(i); }
+        n++;
+        if (s.card.tier.id === tiers[i].id && s.card.data.win === true && s.card.data.payout >= Math.max(1, tiers[i].cost) * config.firstMult) firstWins++;
+        for (let k = 0; k < 6; k++) { finishCard(g); g.buy(i); if (!s.card.data.win) laterLosses++; }
+      }
+    }
+    return { pass: firstWins === n && laterLosses > 0, detail: `${n} 次第一回买的卡全中，奖金至少是价格的 ${config.firstMult} 倍；之后的 ${n * 6} 张里有 ${laterLosses} 张不中` };
+  });
+
+  check('old_saves_keep_what_they_had', () => {
+    const d = defaultSave();
+    const old = { v: d.v, power: 900, spark: 5, totalPower: 2600, cards: 31, wins: 12, best: 300, charged: 1, top: 2, lv: { edge: 3, size: 1, luck: 0, motor: 0 }, sel: 2, streak: [0, 1, 0, 0, 0, 0], time: 200, serial: 31 };
+    const g = newGame({ seed: 3, save: old }), sv = g.state.save;
+    g.start();
+    const quiet = g.drain().every(e => e.type !== 'feature' && e.type !== 'tier');
+    const kept = ['rack', 'shop', 'auto', 'combo', 'size', 'luck', 'charged', 'motor', 'goal', 'hover'].every(id => g.has(id)) && sv.reach === 3 && g.tierOpen(2) && g.state.card.tier.id === tiers[2].id && sv.hints.scratch === 1;
+    const early = newGame({ seed: 4, save: { v: d.v, power: 25, spark: 3, totalPower: 5, cards: 3, top: 0, lv: { edge: 0, size: 0, luck: 0, motor: 0 }, sel: 0 } });
+    const few = early.has('rack') && !early.has('shop') && !early.has('combo') && !early.upOpen('edge');
+    const blank = newGame({ seed: 5, save: { v: d.v } });
+    const fresh = Object.keys(blank.state.save.un).length === 0 && !blank.state.save.hints.scratch;
+    return { pass: quiet && kept && few && fresh, detail: '老存档读进来：进度到了的、手里有的都还在，不重新弹提示；刚开局的老存档照样一步一步来' };
+  });
+
   check('save_normalize', () => {
     const d = defaultSave();
     const junk = [null, 42, 'x', {}, { v: 999, power: 5 }, { v: 1, sun: 5 }].every(x => JSON.stringify(normalizeSave(x)) === JSON.stringify(d));
+    const odd = normalizeSave({ v: d.v, cards: 3, un: { rack: 1, shop: 'yes', nope: 1 }, unAt: 99, reach: 99, hints: { scratch: 1, x: 1 } });
+    const unOk = JSON.stringify(odd.un) === '{"rack":1}' && odd.unAt === 3 && odd.reach === tiers.length - 1 && JSON.stringify(odd.hints) === '{"scratch":1}';
     const fixed = normalizeSave({ v: d.v, power: NaN, spark: -5, lv: { edge: 999, luck: 'a' }, sel: 77, top: 99, streak: [1e9] });
     const clamped = fixed.power === 0 && fixed.spark === 0 && fixed.lv.edge === upgrades.edge.max && fixed.lv.luck === 0 && fixed.sel === tiers.length - 1 && fixed.top === tiers.length - 1 && saveIsFinite(fixed);
     const g = createGame({ seed: 5 });
     g.start(); toActive(g); scratchAll(g);
     const round = JSON.stringify(normalizeSave(JSON.parse(JSON.stringify(g.state.save)))) === JSON.stringify(g.state.save);
-    return { pass: junk && clamped && round, detail: '坏存档回到默认值，越界的数被夹回范围，正常存档读回来不变' };
+    return { pass: junk && clamped && round && unOk, detail: '坏存档回到默认值，越界的数被夹回范围，正常存档读回来不变' };
   });
 
   return out;

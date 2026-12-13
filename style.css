@@ -141,6 +141,54 @@ h1, h2, p { margin: 0; }
 }
 #toast.show { opacity: 1; transform: translate(-50%, 0); }
 
+/* ---------- 逐步解锁 ---------- */
+/* 没放出来的东西先藏着，位置留着：放出来的时候卡片不会挪。
+   例外是开局：卡架出来之前两边都不留位置，卡片用整块桌面；卡架出来的那一刻桌上没卡，两边一起让出来。 */
+@media (min-width: 901px) and (min-height: 521px) {
+  #app.no-rack { grid-template-columns: 0 minmax(0, 1fr) 0; column-gap: 0; }
+  #app.no-rack #rack, #app.no-rack #shop { display: none; }
+}
+#app.no-rack #rack, #app.no-shop #shop, #app.no-spark #res-spark, #app.no-goal #goal,
+#app.no-rack #tabs button[data-sheet="rack"], #app.no-shop #tabs button[data-sheet="shop"] { visibility: hidden; pointer-events: none; }
+.reveal { animation: reveal 0.6s cubic-bezier(0.2, 1.4, 0.4, 1) backwards; }
+@keyframes reveal { 0% { opacity: 0; transform: scale(0.82); filter: brightness(2.2); } 100% { opacity: 1; } }
+#rack.reveal { animation-name: revealL; } #shop.reveal { animation-name: revealR; }
+@keyframes revealL { 0% { opacity: 0; transform: translateX(-36px); filter: brightness(2.2); } 100% { opacity: 1; } }
+@keyframes revealR { 0% { opacity: 0; transform: translateX(36px); filter: brightness(2.2); } 100% { opacity: 1; } }
+/* 提示卡：排在卡片下面那块空地上，一次一张 */
+#tips { position: absolute; left: 50%; bottom: 6px; transform: translateX(-50%); width: min(540px, calc(100% - 12px)); display: flex; flex-direction: column-reverse; gap: 6px; pointer-events: none; z-index: 5; }
+.tip {
+  position: relative; display: grid; grid-template-columns: auto auto 1fr; align-items: baseline; gap: 0 9px; padding: 8px 14px 11px 15px; overflow: hidden;
+  background: rgba(10, 9, 22, 0.95); border: 1px solid color-mix(in srgb, var(--c, var(--acid)) 50%, transparent); border-left: 4px solid var(--c, var(--acid));
+  box-shadow: 0 0 26px color-mix(in srgb, var(--c, var(--acid)) 30%, transparent), 4px 4px 0 var(--pink); animation: tipIn 0.45s cubic-bezier(0.2, 1.4, 0.4, 1) backwards;
+}
+.tip em { font-style: italic; font-size: 11px; font-weight: 800; letter-spacing: 0.24em; color: var(--c, var(--acid)); }
+.tip b { font-size: 19px; font-weight: 900; letter-spacing: 0.05em; color: #fff; }
+.tip span { justify-self: end; white-space: nowrap; padding: 1px 9px 2px; font-size: 12px; font-weight: 800; color: var(--ink-dark); background: var(--c, var(--acid)); transform: skewX(-10deg); }
+.tip p { grid-column: 1 / 4; margin-top: 3px; font-size: 13px; line-height: 1.5; color: var(--text); }
+.tip i { position: absolute; left: 0; bottom: 0; height: 2px; width: 100%; background: var(--c, var(--acid)); transform-origin: 0 50%; opacity: 0.7; }
+.tip.out { animation: tipOut 0.28s ease-in forwards; }
+@keyframes tipIn { 0% { opacity: 0; transform: translateY(30px) scale(0.8); } 55% { opacity: 1; transform: translateY(-4px) scale(1.04); } 100% { transform: none; } }
+@keyframes tipOut { to { opacity: 0; transform: translateY(20px); } }
+/* 提示卡压到卡片下面那行状态字时，状态字先让位；卡片下面地方小（矮窗口）时提示卡收紧一点 */
+#app.tip-over #status { visibility: hidden; }
+#app.tight .tip { padding: 6px 12px 9px 13px; }
+#app.tight .tip b { font-size: 16px; } #app.tight .tip p { margin-top: 1px; font-size: 12px; line-height: 1.4; }
+/* 提示卡说的是哪儿，哪儿就套一个一闪一闪的粉框；刚放出来的东西挂一个「新」字 */
+.spot { position: relative; }
+.spot::before { content: ""; position: absolute; inset: 0; border: 2px solid var(--pink); border-radius: inherit; pointer-events: none; box-shadow: 0 0 18px var(--pink), inset 0 0 12px rgba(255, 63, 164, 0.4); animation: spot 0.9s ease-in-out infinite; z-index: 2; }
+@keyframes spot { 0%, 100% { opacity: 0.2; } 50% { opacity: 1; } }
+.nw { position: absolute; left: -5px; top: -7px; z-index: 3; padding: 0 6px 1px; font-size: 10px; font-weight: 800; font-style: normal; letter-spacing: 0; line-height: 1.5; color: var(--ink-dark); background: var(--pink); transform: skewX(-10deg); box-shadow: 0 0 10px var(--pink); pointer-events: none; }
+.tier, .up, .toggle { position: relative; }
+#tabs button .nw { left: auto; right: 10px; top: -6px; }
+.tier.tease { opacity: 0.5; border-left-style: dashed; cursor: default; }
+.tier.tease .t-odds { color: var(--acid); }
+/* 第一张卡上的手势：一个圈在卡面上来回刮 */
+#mark { position: fixed; left: 0; top: 0; width: 0; height: 0; pointer-events: none; z-index: 4; }
+#mark i { position: absolute; left: -27px; top: -27px; width: 54px; height: 54px; border: 2px solid var(--acid); border-radius: 50%; box-shadow: 0 0 18px var(--acid), inset 0 0 14px rgba(233, 255, 58, 0.35); animation: rub 1.5s ease-in-out infinite; }
+#mark span { position: absolute; left: 0; top: 44px; transform: translateX(-50%) skewX(-10deg); white-space: nowrap; padding: 3px 12px 4px; font-size: 14px; font-weight: 800; letter-spacing: 0.06em; color: var(--ink-dark); background: var(--acid); box-shadow: 3px 3px 0 var(--pink); }
+@keyframes rub { 0%, 100% { transform: translateX(calc(var(--sw, 90px) * -1)); } 50% { transform: translateX(var(--sw, 90px)); } }
+
 /* 连击牌：贴在卡片右上角 */
 #combo {
   position: fixed; left: 0; top: 0; transform: translate(-100%, -100%) rotate(3deg); transform-origin: 100% 100%; z-index: 3; pointer-events: none;
@@ -305,6 +353,16 @@ h1, h2, p { margin: 0; }
   .float.hint { font-size: 17px; }
   .float.bad { font-size: 16px; }
   #badge { display: none; }
+  .tip { padding: 6px 10px 9px 11px; gap: 0 7px; }
+  .tip em { font-size: 10px; letter-spacing: 0.2em; } .tip b { font-size: 16px; } .tip span { font-size: 11px; padding: 1px 7px 2px; } .tip p { font-size: 12px; line-height: 1.4; }
+  #mark span { font-size: 12px; top: 38px; }
+}
+/* 横着拿的手机：卡片上下没有空地，提示卡放到卡片左边 */
+@media (max-height: 520px) {
+  #tips { left: 6px; top: 6px; bottom: auto; transform: none; width: min(204px, 24%); flex-direction: column; }
+  .tip { grid-template-columns: auto 1fr; }
+  .tip span { grid-column: 1 / 3; justify-self: start; margin: 2px 0 1px; }
+  .tip p { grid-column: 1 / 3; }
 }
 @media (max-width: 420px) {
   .icon-btn { width: 44px; }
@@ -316,9 +374,11 @@ h1, h2, p { margin: 0; }
 }
 /* 「减弱闪光和震动」打开，或系统要求减少动态效果时，界面上循环闪动的东西也停掉 */
 body.calm .logo::after, body.calm #goal.can, body.calm .tier.fresh, body.calm #combo.over, body.calm #banner.bo.show { animation-iteration-count: 1; }
+body.calm .spot::before, body.calm #mark i { animation: none; }
 body.calm .logo::after { animation: none; }
 @media (prefers-reduced-motion: reduce) {
-  .logo::after, #goal.can, .tier.fresh, #combo.over { animation: none; }
+  .logo::after, #goal.can, .tier.fresh, #combo.over, .spot::before, #mark i { animation: none; }
+  .tip, .reveal { animation-duration: 0.01s; }
 }
 
 /* 脚本没跑起来（比如直接双击 index.html）时，3 秒后露出这句提示；脚本启动后会把它删掉 */

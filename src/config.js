@@ -24,6 +24,7 @@ export const config = {
 
   // 运气
   pityAfter: 3,          // 同一种卡连输这么多张后，下一张必中
+  firstMult: 2,                 // 每种卡的第一张至少中这么多倍（逐步解锁时照着提示换卡，不会一把输光）
   luckStep: 0.14,        // 手气每级让中奖权重 +14%
 
   // 高压卡：随机出现，必中，奖金乘 chargedMult
@@ -105,6 +106,28 @@ export const upgrades = {
   luck: { name: '手气', cur: 'power', max: 10, base: 30, growth: 2.7, desc: '所有卡更容易中奖' },
   motor: { name: '小马达', cur: 'power', max: 6, base: 250, growth: 3.2, desc: '自动帮你刮卡，升级后更快' },
 };
+
+// 逐步解锁。开局桌上只有一张卡和「电」的读数，别的东西一样一样地放出来，每放出一样，卡片下面弹一张提示卡。
+// when 里的条件要全部满足：cards 刮完了多少张，spark 手里的火花，total 一共赢过多少电，has 另一项已经解锁。
+// 表的先后就是放出来的先后；两样之间至少隔 unlockGap 张卡，提示卡不会挤成一堆。
+// ups：这一项放出来哪几个升级。kind：提示卡上的小标题。text 不写就用升级自己的说明。at：提示卡指向哪儿。
+// 「高压卡」是发牌的时候放出来的：条件到了，下一张就是高压卡。新卡（卡架上一张一张多出来）不在这张表里，见 game.js 的 reach。
+// 每种卡的第一张必中、至少翻倍（config.firstMult），所以提示卡可以放心地叫人去试新卡。
+export const unlocks = [
+  { id: 'rack',    when: { cards: 2 },                              kind: '新功能', name: '卡架',       at: 'rack',    text: '这里换卡。贵的卡奖更大，涂层也更硬。先试试「三连」：每种卡的第一张必中，至少翻倍。' },
+  { id: 'shop',    when: { cards: 4, spark: 14 },   ups: ['edge'],  kind: '新功能', name: '火花和升级', at: 'shop',    text: '刮的时候会擦出火花，火花用来升级刮片。先升「刮片材质」：硬涂层也能一遍刮开。' },
+  { id: 'auto',    when: { cards: 6, has: 'shop' },                 kind: '新功能', name: '自动续卡',   at: 'auto',    text: '刮完一张，自动上下一张。不想要可以关掉。' },
+  { id: 'combo',   when: { cards: 9 },                              kind: '新玩法', name: '连击',       at: 'combo',   text: '连着刮，奖金一张比一张高。连到第 10 张就「过载」：12 秒内奖金 ×3。' },
+  { id: 'size',    when: { cards: 12, has: 'shop' }, ups: ['size'], kind: '新升级', name: '刮片尺寸',   at: 'shop' },
+  { id: 'luck',    when: { cards: 15, total: 40, has: 'shop' }, ups: ['luck'], kind: '新升级', name: '手气', at: 'shop', text: '用电买。所有卡更容易中奖。' },
+  { id: 'charged', when: { cards: 18 },                             kind: '新玩法', name: '高压卡',     at: 'card',    text: '桌上这张就是：必中，奖金 ×3。以后偶尔会再发一张。' },
+  { id: 'motor',   when: { cards: 22, total: 150, has: 'shop' }, ups: ['motor'], kind: '新功能', name: '小马达', at: 'shop', text: '用电买。装上以后它替你自动刮，升级后更快。' },
+  { id: 'goal',    when: { total: 400 },                            kind: '新目标', name: '总闸',       at: 'goal',    text: '最后一张卡。攒够 5,000,000 电买下它，整张刮开就通关。上面那道条是离它还有多远。' },
+  { id: 'hover',   when: { cards: 28, has: 'auto' },                kind: '新功能', name: '免按住',     at: 'hover',   text: '打开以后，鼠标移到卡上就刮，不用按着。' },
+];
+export const upGate = {};                 // 每个升级归哪一项解锁管
+for (const u of unlocks) for (const k of u.ups || []) upGate[k] = u.id;
+export const unlockGap = 2;
 
 // 刮片材质 1–12 级的名字。
 export const edgeNames = ['塑料', '尼龙', '亚克力', '黄铜', '不锈钢', '钛合金', '碳纤维', '钨钢', '陶瓷', '蓝宝石', '钻石', '等离子'];

@@ -1,10 +1,12 @@
-// 刮出火花 · 游戏核心：资源、买卡、刮开、结算、连击和过载、高压卡、小马达、通关。
+// 刮出火花 · 游戏核心：资源、买卡、刮开、结算、连击和过载、高压卡、小马达、逐步解锁、通关。
 // 不碰 DOM。画面和声音由 main.js 读取这里发出的事件来表现。
-import { config, tiers, goal, upgrades } from './config.js';
+import { config, tiers, goal, upgrades, unlocks, upGate, unlockGap } from './config.js';
 import { makeRng, generateCard, createBoard, stampBoard, upgradeCost, scratchStrength, scratchRadius, comboMult, winSize } from './rules.js';
 
 export const SAVE_VERSION = 2;
 const TOGGLES = ['motorOn', 'auto', 'hover', 'muted', 'calm'];
+const UNLOCK = Object.fromEntries(unlocks.map(u => [u.id, u]));
+const HINTS = ['scratch', 'rack', 'edge'];      // 界面上只说一次的那几句引导，说过了记在存档里
 
 export function defaultSave() {
   return {
@@ -16,6 +18,10 @@ export function defaultSave() {
     motorOn: true, auto: true, hover: false, muted: false, calm: false,
     sel: 0, streak: tiers.map(() => 0),
     won: false, time: 0, serial: 0,
+    un: {},                       // 逐步解锁：哪些功能已经放出来了（只增不减），条件在 config.js 的 unlocks 里
+    unAt: 0,                      // 上一样是刮完第几张卡时放出来的
+    reach: 0,                     // 买得起过的最贵的卡：卡架上摆到它后面一张为止
+    hints: {},
   };
 }
 
@@ -43,6 +49,14 @@ export function normalizeSave(raw) {
   d.won = raw.won === true;
   d.time = num(raw.time, 0);
   d.serial = Math.floor(num(raw.serial, 0));
+  if (raw.un && typeof raw.un === 'object') {
+    for (const u of unlocks) if (raw.un[u.id] === 1) d.un[u.id] = 1;
+    d.unAt = Math.floor(num(raw.unAt, 0, 0, d.cards));
+    d.reach = Math.floor(num(raw.reach, 0, 0, tiers.length - 1));
+    for (const k of HINTS) if (raw.hints?.[k] === 1) d.hints[k] = 1;
+  } else if (d.cards > 0 || d.totalPower > 0 || d.top > 0 || Object.values(d.lv).some(v => v > 0)) {
+    d.un = null;                  // 有解锁记录之前的老存档：读进来时按进度补齐（见 createGame）
+  }
   return d;
 }
 
@@ -63,7 +77,62 @@ export function createGame({ seed = 1, save = null } = {}) {
   let rigged = null;              // 自测和演示用：指定下一张卡 { charged, win, mult }
   const emit = e => { s.events.push(e); };
   const canAfford = i => s.save.power >= tiers[i].cost;
-  const pickAffordable = i => (canAfford(i) ? i : 0); // 买不起就退回免费的试电
+  const has = id => s.save.un[id] === 1;
+  // 卡架没放出来之前只有免费的试电；放出来以后，买得起过的卡都能买
+  const tierOpen = i => i === 0 || (has('rack') && i <= s.save.reach);
+  const upOpen = kind => has(upGate[kind]);
+  const pickAffordable = i => (tierOpen(i) && canAfford(i) ? i : 0); // 买不起就退回免费的试电
+
+  // ---------- 逐步解锁 ----------
+  const met = w => (w.cards == null || s.save.cards >= w.cards) && (w.spark == null || s.save.spark >= w.spark) && (w.total == null || s.save.totalPower >= w.total) && (!w.has || has(w.has));
+  function grant(id, quiet = false) {
+    if (!UNLOCK[id] || has(id)) return false;
+    s.save.un[id] = 1;
+    if (!quiet) { s.save.unAt = s.save.cards; emit({ type: 'feature', id }); }
+    return true;
+  }
+  const gapOk = () => s.save.cards - s.save.unAt >= unlockGap || Object.keys(s.save.un).length === 0;
+  // 一次只放一样，按表的先后；离上一样不到 unlockGap 张卡就先等着。「高压卡」不在这里放，发牌时放（见 deal）。
+  function checkUnlocks(quiet = false) {
+    let any = false;
+    for (const u of unlocks) {
+      if (has(u.id) || u.id === 'charged' || !met(u.when)) continue;
+      if (quiet) { any = grant(u.id, true) || any; continue; }
+      if (gapOk()) { grant(u.id); any = true; }
+      break;
+    }
+    return any;
+  }
+  // 第一次买得起更贵的卡：卡架上多一张
+  function checkReach(quiet = false) {
+    const sv = s.save;
+    while (sv.reach < tiers.length - 1 && sv.power >= tiers[sv.reach + 1].cost) {
+      sv.reach++;
+      if (!quiet && has('rack')) emit({ type: 'tier', index: sv.reach });
+    }
+  }
+  function unlockAll() {           // 自测和试玩脚本用，界面上没有入口
+    for (const u of unlocks) s.save.un[u.id] = 1;
+    s.save.reach = tiers.length - 1;
+    for (const k of HINTS) s.save.hints[k] = 1;
+  }
+  if (!s.save.un) {                // 老存档：进度到了的、手里已经有的，一次补齐，不弹提示
+    const sv = s.save;
+    sv.un = {};
+    sv.reach = Math.max(sv.top, sv.sel);
+    checkReach(true);
+    if (sv.top > 0 || sv.sel > 0) sv.un.rack = 1;
+    for (const k in sv.lv) if (sv.lv[k] > 0) { sv.un[upGate[k]] = 1; sv.un.shop = 1; }
+    if (sv.charged > 0) sv.un.charged = 1;
+    if (sv.won || sv.power >= goal.cost) sv.un.goal = 1;
+    for (let i = 0; i < 3; i++) checkUnlocks(true);
+    if (met(UNLOCK.charged.when)) sv.un.charged = 1;
+    sv.unAt = sv.cards;
+    for (const k of HINTS) sv.hints[k] = 1;
+  } else {
+    s.save.reach = Math.max(s.save.reach, s.save.top);
+    if (!tierOpen(s.save.sel)) s.save.sel = 0;
+  }
 
   function place(data, tier, index) {
     s.card = { data, tier, index, board: createBoard(data), state: 'enter', t: 0, result: null };
@@ -75,12 +144,17 @@ export function createGame({ seed = 1, save = null } = {}) {
     const tier = tiers[i];
     s.save.power -= tier.cost;
     s.save.serial++;
-    if (i > s.save.top) { s.save.top = i; emit({ type: 'unlock', index: i }); }
+    const newTier = i > s.save.top;      // 第一次买更贵的卡
+    if (newTier) { s.save.top = i; emit({ type: 'unlock', index: i }); }
     const pity = s.save.streak[i] >= config.pityAfter;
     const roll = rng.next();
-    const charged = rigged?.charged ?? (roll < config.chargedChance);
+    // 高压卡没放出来之前不出；条件到了，这一张就是第一张高压卡
+    const intro = !has('charged') && rigged?.charged == null && met(UNLOCK.charged.when) && gapOk() && grant('charged');
+    const charged = rigged?.charged ?? (intro || (has('charged') && roll < config.chargedChance));
     if (charged) s.save.charged++;
-    const opts = { luck: s.save.lv.luck, rng, forceWin: pity || rigged?.win === true, serial: s.save.serial, charged, mult: rigged?.mult ?? null };
+    // 生平第一张卡、每种卡的第一张都一定中，而且至少翻倍：先让人知道中奖是什么样，照着提示去换新卡也不会一把输光
+    const first = (s.save.cards === 0 || newTier) && rigged?.win == null;
+    const opts = { luck: s.save.lv.luck, rng, forceWin: pity || first || rigged?.win === true, serial: s.save.serial, charged, mult: rigged?.mult ?? null, minMult: first ? config.firstMult : 0 };
     rigged = null;
     place(generateCard(tier, opts), tier, i);
   }
@@ -94,7 +168,7 @@ export function createGame({ seed = 1, save = null } = {}) {
   }
 
   function select(i) {
-    if (!tiers[i]) return false;
+    if (!tiers[i] || !tierOpen(i)) return false;
     s.save.sel = i;
     emit({ type: 'select', index: i });
     return true;
@@ -104,6 +178,7 @@ export function createGame({ seed = 1, save = null } = {}) {
   function buy(i = s.save.sel) {
     if (s.phase !== 'playing') return { ok: false, why: 'phase' };
     if (!tiers[i]) return { ok: false, why: 'tier' };
+    if (!tierOpen(i)) return { ok: false, why: 'locked' };
     select(i);
     if (s.card) return { ok: false, why: 'busy' };
     if (!canAfford(i)) { emit({ type: 'deny', why: 'power' }); return { ok: false, why: 'power' }; }
@@ -122,6 +197,7 @@ export function createGame({ seed = 1, save = null } = {}) {
   function buyGoal() {
     if (s.phase !== 'playing') return { ok: false, why: 'phase' };
     if (s.save.power < goal.cost) { emit({ type: 'deny', why: 'power' }); return { ok: false, why: 'power' }; }
+    grant('goal');                  // 电都够了，不用等
     if (s.card) { s.goalQueued = true; emit({ type: 'queued' }); return { ok: true, queued: true }; }
     dealGoal();
     return { ok: true };
@@ -149,7 +225,7 @@ export function createGame({ seed = 1, save = null } = {}) {
     }
     const before = s.combo.n;
     const over = s.over.t > 0;    // 过载期间连击不再涨，也不会断
-    if (!over) {
+    if (!over && has('combo')) {  // 「连击」放出来之前不计连击
       s.combo.n = s.combo.t > 0 ? Math.min(config.comboMax - 1, s.combo.n + 1) : 0;
       s.combo.t = config.comboWindow;
     }
@@ -168,6 +244,8 @@ export function createGame({ seed = 1, save = null } = {}) {
     c.result = { win: c.data.win, payout, base: c.data.payout, mult, combo: s.combo.n, comboUp: s.combo.n > before, over, size: winSize(payout, c.tier.cost), goal: false };
     emit({ type: 'resolve', card: c, ...c.result });
     if (!over && s.combo.n >= config.comboMax - 1) { s.over.t = config.overloadTime; emit({ type: 'overload' }); }   // 连到第 comboMax 张：过载
+    checkReach();
+    checkUnlocks();
   }
 
   // 沿着卡面上的一段线刮过去（卡面逻辑坐标）。src 是 hand（手刮）、key（按键整格刮开）或 motor（小马达）。返回新刮开的点数。
@@ -257,7 +335,7 @@ export function createGame({ seed = 1, save = null } = {}) {
       emit({ type: 'gone' });
       if (s.phase === 'playing' && s.goalQueued && s.save.power >= goal.cost) {
         dealGoal();
-      } else if (s.save.auto && s.phase === 'playing') {
+      } else if (s.save.auto && has('auto') && s.phase === 'playing') {      // 「自动续卡」放出来之前，每张都要自己点
         s.goalQueued = false;
         const i = pickAffordable(s.save.sel);
         if (i !== s.save.sel) emit({ type: 'fallback', index: i });
@@ -277,6 +355,7 @@ export function createGame({ seed = 1, save = null } = {}) {
   function upgrade(kind) {
     const u = upgrades[kind];
     if (!u) return { ok: false, why: 'kind' };
+    if (!upOpen(kind)) return { ok: false, why: 'locked' };
     const level = s.save.lv[kind];
     const cost = upgradeCost(kind, level);
     if (cost == null) return { ok: false, why: 'max' };
@@ -284,8 +363,11 @@ export function createGame({ seed = 1, save = null } = {}) {
     s.save[u.cur] -= cost;
     s.save.lv[kind] = level + 1;
     emit({ type: 'upgrade', kind, level: level + 1 });
+    if (s.save.hints.edge !== 1 && kind === 'edge') s.save.hints.edge = 1;
     return { ok: true };
   }
+  // 界面上只说一次的引导：说过了就记下
+  function noteHint(key) { if (HINTS.includes(key)) s.save.hints[key] = 1; }
 
   function toggle(key) {
     if (!TOGGLES.includes(key)) return false;
@@ -328,5 +410,5 @@ export function createGame({ seed = 1, save = null } = {}) {
   // 指定下一张卡的结果（只给自测和演示用，界面上没有入口）。
   function rig(next) { rigged = next && typeof next === 'object' ? next : null; }
 
-  return { state: s, start, select, buy, buyGoal, scratch, scratchCell, tick, skip, upgrade, toggle, resume, reset, drain, canAfford, rig };
+  return { state: s, start, select, buy, buyGoal, scratch, scratchCell, tick, skip, upgrade, toggle, resume, reset, drain, canAfford, rig, has, tierOpen, upOpen, unlockAll, noteHint };
 }
