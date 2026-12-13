@@ -43,6 +43,23 @@ export const config = {
 
   // 小马达各级移动速度（逻辑像素/秒），0 级表示未解锁
   motorSpeeds: [0, 240, 340, 470, 640, 840, 1080],
+
+  // 回炉口：刮完的卡甩进去，回收一点火花；连着甩进去，回收得越来越多
+  binRate: 0.25,         // 甩进去一张，回收这张卡整张火花的这么多
+  binStep: 0.12,         // 每多连进一张，多回收 12%
+  binMax: 8,             // 加码加到连进第几张为止
+  binClean: 1.5,         // 甩得正（正对着回炉口）：这一张多回收一半
+  binWait: 0.9,          // 回炉口放出来以后，亲手刮完的卡至少在桌上停这么久，来得及抓
+  binLearn: 4,           // 回炉口刚放出来的头几张，还没甩进去过：多等一会儿，卡上有手势提示
+  binLearnWait: 2.6,
+  tossTime: 0.42,        // 甩出去的卡飞多久
+
+  // 放电线圈：亲手刮掉 coilCards 张卡的涂层就充满（小马达刮的只算 coilMotor 成）；
+  // 放一次电，劈开桌上这张卡 coilShare 的格子，至少 coilMin 格
+  coilCards: 2.2,
+  coilMotor: 0.35,
+  coilShare: 0.45,
+  coilMin: 2,
 };
 
 // 特效强度。想更克制就把数调小；设置里的「减弱闪光和震动」会再整体打折。
@@ -113,12 +130,16 @@ export const upgrades = {
 // ups：这一项放出来哪几个升级。kind：提示卡上的小标题。text 不写就用升级自己的说明。at：提示卡指向哪儿。
 // 「高压卡」是发牌的时候放出来的：条件到了，下一张就是高压卡。新卡（卡架上一张一张多出来）不在这张表里，见 game.js 的 reach。
 // 每种卡的第一张必中、至少翻倍（config.firstMult），所以提示卡可以放心地叫人去试新卡。
+// since：这一项是哪一版才有的。有解锁记录之前的老存档补齐进度时跳过带 since 的：没人见过的新东西，得照常弹一次提示。
+// 桌上的三样东西（发卡机、回炉口、放电线圈）是让手上有事做的：甩卡、放电都要自己动手，不做也不亏。
 export const unlocks = [
   { id: 'rack',    when: { cards: 2 },                              kind: '新功能', name: '卡架',       at: 'rack',    text: '这里换卡。贵的卡奖更大，涂层也更硬。先试试「三连」：每种卡的第一张必中，至少翻倍。' },
   { id: 'shop',    when: { cards: 4, spark: 14 },   ups: ['edge'],  kind: '新功能', name: '火花和升级', at: 'shop',    text: '刮的时候会擦出火花，火花用来升级刮片。先升「刮片材质」：硬涂层也能一遍刮开。' },
-  { id: 'auto',    when: { cards: 6, has: 'shop' },                 kind: '新功能', name: '自动续卡',   at: 'auto',    text: '刮完一张，自动上下一张。不想要可以关掉。' },
+  { id: 'auto',    when: { cards: 6, has: 'shop' },                 kind: '新功能', name: '发卡机',     at: 'dealer',  text: '装上了：刮完一张，它自己发下一张。点它一下可以关掉。' },
+  { id: 'bin',     when: { cards: 8 },             since: 3,        kind: '新玩法', name: '回炉口',     at: 'bin',     text: '刮完的卡不用等它自己走：按住它，往「回炉口」一甩。甩进去回收一点火花，连着进还加码。' },
   { id: 'combo',   when: { cards: 9 },                              kind: '新玩法', name: '连击',       at: 'combo',   text: '连着刮，奖金一张比一张高。连到第 10 张就「过载」：12 秒内奖金 ×3。' },
   { id: 'size',    when: { cards: 12, has: 'shop' }, ups: ['size'], kind: '新升级', name: '刮片尺寸',   at: 'shop' },
+  { id: 'coil',    when: { cards: 14 },            since: 3,        kind: '新玩法', name: '放电线圈',   at: 'coil',    text: '你亲手刮卡的时候它在充电。充满了点它一下：一道闪电替你劈开几格，硬卡上最好使。' },
   { id: 'luck',    when: { cards: 15, total: 40, has: 'shop' }, ups: ['luck'], kind: '新升级', name: '手气', at: 'shop', text: '用电买。所有卡更容易中奖。' },
   { id: 'charged', when: { cards: 18 },                             kind: '新玩法', name: '高压卡',     at: 'card',    text: '桌上这张就是：必中，奖金 ×3。以后偶尔会再发一张。' },
   { id: 'motor',   when: { cards: 22, total: 150, has: 'shop' }, ups: ['motor'], kind: '新功能', name: '小马达', at: 'shop', text: '用电买。装上以后它替你自动刮，升级后更快。' },

@@ -135,7 +135,7 @@ h1, h2, p { margin: 0; }
 
 /* ---------- 中间：提示、连击、结算数字、大字、主按钮 ---------- */
 #toast {
-  position: absolute; left: 50%; top: 6px; transform: translate(-50%, -12px); max-width: calc(100% - 16px);
+  position: absolute; left: 50%; top: 2px; transform: translate(-50%, -12px); width: max-content; max-width: calc(100% - 16px);      /* 不写 width 的话，它最宽只有舞台的一半（left: 50% 右边那一半），一句话会折成两行 */
   padding: 8px 16px; border-radius: 6px; background: rgba(8, 7, 18, 0.92); border: 1px solid var(--line); border-left: 3px solid var(--acid);
   font-size: 14px; font-weight: 600; opacity: 0; transition: opacity 0.2s, transform 0.2s; pointer-events: none; text-align: center; z-index: 5;
 }
@@ -188,6 +188,81 @@ h1, h2, p { margin: 0; }
 #mark i { position: absolute; left: -27px; top: -27px; width: 54px; height: 54px; border: 2px solid var(--acid); border-radius: 50%; box-shadow: 0 0 18px var(--acid), inset 0 0 14px rgba(233, 255, 58, 0.35); animation: rub 1.5s ease-in-out infinite; }
 #mark span { position: absolute; left: 0; top: 44px; transform: translateX(-50%) skewX(-10deg); white-space: nowrap; padding: 3px 12px 4px; font-size: 14px; font-weight: 800; letter-spacing: 0.06em; color: var(--ink-dark); background: var(--acid); box-shadow: 3px 3px 0 var(--pink); }
 @keyframes rub { 0%, 100% { transform: translateX(calc(var(--sw, 90px) * -1)); } 50% { transform: translateX(var(--sw, 90px)); } }
+
+/* ---------- 桌上的三样东西：发卡机、回炉口、放电线圈。摆在哪儿由 main.js 的 layout() 定 ---------- */
+.prop {
+  position: fixed; left: 0; top: 0; width: var(--ds, 60px); height: var(--ds, 60px); z-index: 3; display: grid; place-items: center; pointer-events: auto;
+  background: rgba(10, 9, 22, 0.82); border: 1px solid var(--line); border-radius: 12px; transition: border-color 0.15s, box-shadow 0.15s;
+  -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+}
+/* 发卡机：左上角一盏灯，中间是下一张卡的图标，底下一道出卡口，右上角写着手里的电还够发几张 */
+#dealer { --ink: var(--cyan); width: calc(var(--ds, 60px) * 1.3); }
+#dealer img { width: 50%; aspect-ratio: 1; margin-top: -4%; border-radius: 6px; opacity: 0.4; filter: grayscale(0.8); transition: opacity 0.15s, filter 0.15s; }
+#dealer .lamp { position: absolute; left: 7px; top: 7px; width: 7px; height: 7px; border-radius: 50%; background: #4a4666; }
+#dealer .slot { position: absolute; left: 14%; right: 14%; bottom: 5px; height: 4px; border-radius: 2px; background: rgba(255, 255, 255, 0.14); }
+#dealer b { position: absolute; right: 6px; top: 2px; font-family: var(--num); font-style: italic; font-size: 13px; font-weight: 800; color: var(--dim); font-variant-numeric: tabular-nums; }
+#dealer.on { border-color: color-mix(in srgb, var(--ink) 55%, transparent); }
+#dealer.on img { opacity: 1; filter: none; }
+#dealer.on .lamp { background: var(--acid); box-shadow: 0 0 8px var(--acid); }
+#dealer.on .slot { background: var(--ink); box-shadow: 0 0 10px var(--ink); }
+#dealer.on b { color: var(--acid); }
+#dealer:hover, #coil:hover { border-color: var(--cyan); }
+#dealer.deal .slot { animation: dealSlot 0.34s ease-out; }
+#dealer.deal img { animation: dealIco 0.34s ease-out; }
+@keyframes dealSlot { 0% { background: #fff; box-shadow: 0 0 18px #fff; transform: scaleX(1.25); } 100% { transform: none; } }
+@keyframes dealIco { 0%, 100% { transform: none; } 40% { transform: translateY(6px) scale(0.92); } }
+/* 回炉口：一圈霓虹，里面是慢慢转的漩涡。桌上有刮完的卡时一亮一亮；卡抓在手里时张大、变粉 */
+#bin {
+  pointer-events: none; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--cyan) 70%, transparent);
+  box-shadow: 0 0 14px -4px var(--cyan), inset 0 0 12px rgba(46, 230, 255, 0.25); transition: transform 0.16s cubic-bezier(0.2, 1.6, 0.4, 1), border-color 0.15s, box-shadow 0.15s;
+}
+#bin .hole {
+  width: 76%; height: 76%; border-radius: 50%; opacity: 0.8; animation: spin 5s linear infinite;
+  background: radial-gradient(circle, #05040c 0 30%, transparent 37%), conic-gradient(from 0deg, var(--cyan), transparent 28%, var(--pink) 50%, transparent 78%, var(--cyan));
+}
+@keyframes spin { to { transform: rotate(1turn); } }
+#bin.ready { animation: binReady 0.9s ease-in-out infinite; }
+@keyframes binReady { 0%, 100% { box-shadow: 0 0 14px -4px var(--cyan), inset 0 0 12px rgba(46, 230, 255, 0.25); } 50% { box-shadow: 0 0 24px 3px var(--cyan), inset 0 0 16px rgba(46, 230, 255, 0.55); } }
+#bin.armed { transform: scale(1.22); border-color: var(--pink); box-shadow: 0 0 26px 2px var(--pink), inset 0 0 18px rgba(255, 63, 164, 0.5); animation: none; }
+#bin.armed .hole { animation-duration: 0.8s; opacity: 1; }
+#bin.gulp { animation: gulp 0.36s cubic-bezier(0.2, 1.6, 0.4, 1); }
+@keyframes gulp { 0% { transform: scale(1.5); filter: brightness(2.6); } 100% { transform: scale(1); filter: none; } }
+#bin.shake { animation: shake 0.3s ease-in-out; }
+#bin-n {
+  position: absolute; right: -9px; bottom: -7px; padding: 0 6px 1px; font-family: var(--num); font-style: italic; font-size: 15px; font-weight: 900; line-height: 1.3;
+  color: var(--ink-dark); background: var(--acid); transform: skewX(-10deg); box-shadow: 2px 2px 0 var(--pink);
+}
+#bin-n:empty { display: none; }
+#bin-n.bump { animation: nBump 0.3s cubic-bezier(0.2, 1.7, 0.4, 1); }
+@keyframes nBump { 0% { transform: skewX(-10deg) scale(1.8); } 100% { transform: skewX(-10deg) scale(1); } }
+/* 放电线圈：外面一圈是充了多少，充满了整个变成荧光黄、一闪一闪 */
+#coil { --k: 0; border-radius: 50%; color: #6f6a92; }
+#coil .ring {
+  position: absolute; inset: 3px; border-radius: 50%; background: conic-gradient(var(--cyan) calc(var(--k) * 1turn), rgba(255, 255, 255, 0.1) 0);
+  -webkit-mask: radial-gradient(closest-side, transparent 78%, #000 81%); mask: radial-gradient(closest-side, transparent 78%, #000 81%);
+}
+#coil svg { position: relative; width: 44%; height: 44%; transition: color 0.15s; }
+#coil kbd { position: absolute; right: -5px; bottom: -5px; min-width: 18px; padding: 0 4px; font: 800 11px/16px var(--font); text-align: center; color: var(--ink-dark); background: #6f6a92; border-radius: 4px; }
+#coil.full { color: var(--acid); border-color: var(--acid); animation: coilFull 0.8s ease-in-out infinite; }
+#coil.full .ring { background: var(--acid); }
+#coil.full svg { filter: drop-shadow(0 0 8px var(--acid)); }
+#coil.full kbd { background: var(--acid); }
+@keyframes coilFull { 0%, 100% { box-shadow: 0 0 0 0 rgba(233, 255, 58, 0); } 50% { box-shadow: 0 0 0 5px rgba(233, 255, 58, 0.2), 0 0 24px rgba(233, 255, 58, 0.5); } }
+#coil.fire { animation: coilFire 0.4s ease-out; }
+@keyframes coilFire { 0% { transform: scale(1.5); filter: brightness(3); } 100% { transform: scale(1); filter: none; } }
+#coil.shake { animation: shake 0.3s ease-in-out; }
+#coil.off { opacity: 0.4; }
+@media (hover: none) { #coil kbd { display: none; } }
+/* 回炉口刚放出来时卡上的手势：一个圈从卡上甩向回炉口 */
+#fling { position: fixed; left: 0; top: 0; width: 0; height: 0; pointer-events: none; z-index: 4; }
+#fling i { position: absolute; left: -22px; top: -22px; width: 44px; height: 44px; border: 2px solid var(--cyan); border-radius: 50%; box-shadow: 0 0 16px var(--cyan), inset 0 0 12px rgba(46, 230, 255, 0.35); animation: fling 1.2s cubic-bezier(0.5, 0, 0.2, 1) infinite; }
+#fling span { position: absolute; left: 0; top: 34px; transform: translateX(-50%) skewX(-10deg); white-space: nowrap; padding: 3px 12px 4px; font-size: 14px; font-weight: 800; letter-spacing: 0.04em; color: var(--ink-dark); background: var(--cyan); box-shadow: 3px 3px 0 var(--pink); }
+@keyframes fling {
+  0% { transform: none; opacity: 0; } 12% { opacity: 1; } 32% { transform: scale(0.8); opacity: 1; }
+  80% { transform: translate(var(--fx, -200px), var(--fy, -160px)) scale(0.5); opacity: 1; } 100% { transform: translate(var(--fx, -200px), var(--fy, -160px)) scale(0.3); opacity: 0; }
+}
+#game.grabby { cursor: grab; }
+#game.grabbing { cursor: grabbing; }
 
 /* 连击牌：贴在卡片右上角 */
 #combo {
@@ -356,6 +431,10 @@ h1, h2, p { margin: 0; }
   .tip { padding: 6px 10px 9px 11px; gap: 0 7px; }
   .tip em { font-size: 10px; letter-spacing: 0.2em; } .tip b { font-size: 16px; } .tip span { font-size: 11px; padding: 1px 7px 2px; } .tip p { font-size: 12px; line-height: 1.4; }
   #mark span { font-size: 12px; top: 38px; }
+  #fling span { font-size: 12px; top: 30px; }
+  #dealer b { font-size: 11px; right: 5px; }
+  #bin-n { font-size: 13px; }
+  #coil kbd { display: none; }
 }
 /* 横着拿的手机：卡片上下没有空地，提示卡放到卡片左边 */
 @media (max-height: 520px) {
@@ -374,10 +453,10 @@ h1, h2, p { margin: 0; }
 }
 /* 「减弱闪光和震动」打开，或系统要求减少动态效果时，界面上循环闪动的东西也停掉 */
 body.calm .logo::after, body.calm #goal.can, body.calm .tier.fresh, body.calm #combo.over, body.calm #banner.bo.show { animation-iteration-count: 1; }
-body.calm .spot::before, body.calm #mark i { animation: none; }
+body.calm .spot::before, body.calm #mark i, body.calm #bin .hole, body.calm #bin.ready, body.calm #coil.full, body.calm #fling i { animation: none; }
 body.calm .logo::after { animation: none; }
 @media (prefers-reduced-motion: reduce) {
-  .logo::after, #goal.can, .tier.fresh, #combo.over, .spot::before, #mark i { animation: none; }
+  .logo::after, #goal.can, .tier.fresh, #combo.over, .spot::before, #mark i, #bin .hole, #bin.ready, #coil.full, #fling i { animation: none; }
   .tip, .reveal { animation-duration: 0.01s; }
 }
 

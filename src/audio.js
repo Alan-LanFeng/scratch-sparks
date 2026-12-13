@@ -310,6 +310,41 @@ export function createAudio() {
       tone(120, t + 0.11, 0.13, 'square', 0.05);
     },
     click() { if (ready()) tone(1100, ctx.currentTime, 0.05, 'triangle', 0.07); },
+    // 把刮完的卡抓起来、甩出去
+    grab() { if (ready()) hiss(ctx.currentTime, 0.05, 2600, 5200, 0.06); },
+    toss() { if (ready()) hiss(ctx.currentTime, 0.2, 700, 4200, 0.13, 0.9); },
+    // 进了回炉口：咕咚一声，连着进音越来越高；甩得正再加一声亮的
+    bin(streak = 1, clean = false) {
+      if (!ready()) return;
+      const t = ctx.currentTime, k = Math.min(Math.max(streak, 1) - 1, 9) * 2;
+      tone(240, t, 0.16, 'sine', 0.32, sfx, 0.004, 70);
+      hiss(t, 0.07, 1800, 500, 0.08, 0.8, 'lowpass');
+      tone(semi(659.25, k), t + 0.07, 0.12, 'triangle', 0.12);
+      if (clean) { tone(semi(1318.5, k), t + 0.13, 0.22, 'triangle', 0.11); hiss(t + 0.12, 0.2, 6000, 10000, 0.04, 0.8); }
+    },
+    binMiss() { if (ready()) tone(200, ctx.currentTime, 0.14, 'triangle', 0.09, sfx, 0.004, 110); },
+    // 线圈充满：一声往上滑的电流声
+    coilReady() {
+      if (!ready()) return;
+      const t = ctx.currentTime;
+      saw(220, t, 0.28, 0.06, 2600, sfx, 0.01, 880);
+      tone(1318.5, t + 0.2, 0.18, 'triangle', 0.1);
+    },
+    // 线圈放电：一声闷雷垫在滋啦声下面
+    coilFire() {
+      if (!ready()) return;
+      const t = ctx.currentTime;
+      duck(t, 0.3, 0.4);
+      tone(190, t, 0.3, 'sine', 0.5, sfx, 0.003, 40);
+      hiss(t, 0.28, 7000, 900, 0.2, 0.7);
+    },
+    // 发卡机的开关：咔哒两声，开是往上的，关是往下的
+    flip(on) {
+      if (!ready()) return;
+      const t = ctx.currentTime;
+      tone(on ? 620 : 520, t, 0.035, 'square', 0.06);
+      tone(on ? 930 : 390, t + 0.055, 0.05, 'square', 0.06);
+    },
     // 光点飞进计数器时的轻响，最多每 40 毫秒一次
     tick(pitch = 0) {
       if (!ready()) return;

@@ -1,4 +1,4 @@
-// 刮出火花 · 自测：用固定种子另开几局，把开局、刮卡、结算、连击、过载、保底、高压卡、升级、逐步解锁、通关、重开各走一遍。
+// 刮出火花 · 自测：用固定种子另开几局，把开局、刮卡、结算、连击、过载、保底、高压卡、升级、逐步解锁、回炉口、放电线圈、发卡机、通关、重开各走一遍。
 // 不碰正在玩的那一局，也不碰 DOM，所以浏览器和 Node 里都能跑。
 import { config, tiers, goal, upgrades, unlocks, upGate, unlockGap } from './config.js';
 import { createGame as newGame, normalizeSave, defaultSave } from './game.js';
@@ -6,7 +6,7 @@ import { makeRng, generateCard, evaluateCard, upgradeCost, expectedReturn, allTi
 
 const finite = v => typeof v === 'number' && Number.isFinite(v);
 export function saveIsFinite(sv) {
-  return ['power', 'spark', 'totalPower', 'cards', 'wins', 'best', 'charged', 'top', 'time', 'serial'].every(k => finite(sv[k]) && sv[k] >= 0)
+  return ['power', 'spark', 'totalPower', 'cards', 'wins', 'best', 'charged', 'top', 'time', 'serial', 'binned', 'zaps', 'coil'].every(k => finite(sv[k]) && sv[k] >= 0) && sv.coil <= 1 && finite(sv.binAt) && sv.binAt >= -1
     && Object.values(sv.lv).every(v => finite(v) && v >= 0) && sv.streak.every(v => finite(v) && v >= 0);
 }
 
@@ -240,13 +240,13 @@ export function runLogicTests() {
     const manual = sv.cards === 1 && !!s.card && s.card.state !== 'resolved' && s.combo.n === 0 && seen.length === 0;
     one();
     const rack = seen.join() === 'rack' && g.tierOpen(1) && newTiers.length === 0 && sv.reach >= 1 && !g.tierOpen(sv.reach + 1);
-    let noCombo = true, noCharged = true, autoAt = 0;
+    let noCombo = true, noCharged = true, autoAt = 0, dealerKnown = false;
     for (let i = 0; i < 40 && sv.cards < 40; i++) {
       if (!seen.includes('combo') && s.combo.n > 0) noCombo = false;
       if (!seen.includes('charged') && s.card?.data.charged) noCharged = false;
       sv.spark += 30; sv.totalPower += 60;                     // 让带资源条件的那几项也按张数放出来
       one();
-      if (!autoAt && seen.includes('auto')) autoAt = sv.cards;
+      if (!autoAt && seen.includes('auto')) { autoAt = sv.cards; dealerKnown = sv.hints.dealer === 1; }      // 放出来的那一刻就记下：中途刷新也不会误报「搬到桌面上了」
     }
     // 按张数放的那几样，先后和表里一样；「总闸」看的是电，可以插在中间。每样只出现一次。
     const byCards = unlocks.filter(u => u.when.cards != null).map(u => u.id);
@@ -256,7 +256,7 @@ export function runLogicTests() {
     const chargedAt = at[seen.indexOf('charged')];
     const opened = Object.keys(upgrades).every(k => g.upOpen(k)) && sv.un.goal === 1;
     const covered = Object.keys(upgrades).every(k => unlocks.some(u => u.id === upGate[k]));
-    const why = Object.entries({ firstWins, shut, manual, rack, noCombo, noCharged, inOrder, spaced, opened, covered, autoOk, chargedCard, charged: chargedAt >= 18 }).filter(([, v]) => !v).map(([k]) => k).join();
+    const why = Object.entries({ firstWins, shut, manual, rack, noCombo, noCharged, inOrder, spaced, opened, covered, autoOk, dealerKnown, chargedCard, charged: chargedAt >= 18 }).filter(([, v]) => !v).map(([k]) => k).join();
     return { pass: !why, detail: why ? `没过：${why}（${seen.join()} @ ${at.join()}）` : `第一张必中；开局只能刮试电；依次放出 ${seen.join(' → ')}（刮完第 ${at.join('、')} 张时），每样只提示一次` };
   });
 
@@ -274,6 +274,128 @@ export function runLogicTests() {
       }
     }
     return { pass: firstWins === n && laterLosses > 0, detail: `${n} 次第一回买的卡全中，奖金至少是价格的 ${config.firstMult} 倍；之后的 ${n * 6} 张里有 ${laterLosses} 张不中` };
+  });
+
+  check('bin_toss_recycles_sparks', () => {
+    const g = createGame({ seed: 71 }), s = g.state, sv = s.save;
+    g.start(); toActive(g);
+    const early = !g.hold(true) && !g.toss(true).ok;                     // 没刮完的卡抓不起来
+    scratchAll(g); g.drain();
+    const tier = s.card.tier, base = Math.max(1, Math.round(tier.spark * config.binRate));
+    const held = g.hold(true);
+    wait(g, 3);
+    const stays = held && s.card?.state === 'resolved';                  // 抓在手里：不走
+    let before = sv.spark;
+    const r1 = g.toss(true);
+    const ev = g.drain().find(e => e.type === 'toss');
+    const first = r1.ok && r1.hit && sv.spark - before === base && s.bin.streak === 1 && sv.binned === 1 && ev?.spark === base && s.card.state === 'exit';
+    wait(g, config.tossTime + 0.1);
+    const next = !!s.card && s.card.state !== 'exit';                    // 发卡机开着：甩走以后下一张自己上
+    toActive(g); scratchAll(g); before = sv.spark;
+    g.toss(true, true);                                                  // 连进第二张，又甩得正
+    const second = sv.spark - before === Math.max(1, Math.round(s.card.tier.spark * config.binRate * (1 + config.binStep) * config.binClean)) && s.bin.streak === 2;
+    wait(g, config.tossTime + 0.1); toActive(g); scratchAll(g); before = sv.spark;
+    g.toss(false);                                                       // 没进：不回收，连进数清零
+    const miss = sv.spark === before && s.bin.streak === 0 && sv.binned === 2;
+    wait(g, config.tossTime + 0.1); toActive(g); scratchAll(g); g.toss(true);
+    wait(g, config.tossTime + 0.1); toActive(g); scratchAll(g);
+    const one = s.bin.streak === 1;
+    wait(g, 4);                                                          // 这一张不甩，让它自己走：连进数清零
+    const lapse = s.bin.streak === 0;
+    const fresh = newGame({ seed: 72 });                                 // 回炉口没放出来之前：抓不了，也甩不了
+    fresh.start(); toActive(fresh); scratchAll(fresh);
+    const locked = !fresh.has('bin') && !fresh.hold(true) && !fresh.toss(true).ok && fresh.state.card.state === 'resolved';
+    const why = Object.entries({ early, stays, first, next, second, miss, one, lapse, locked }).filter(([, v]) => !v).map(([k]) => k).join();
+    return { pass: !why, detail: why ? `没过：${why}` : `甩进回炉口回收 ${base} 火花，连进、甩得正都加码；没进或者让卡自己走，连进数清零` };
+  });
+
+  check('coil_charges_by_hand_then_zaps', () => {
+    const g = createGame({ seed: 81 }), s = g.state, sv = s.save;
+    g.select(0); g.start(); toActive(g);
+    const empty = sv.coil === 0 && g.zap().why === 'charge';
+    let ready = 0, cards = 0;
+    const note = () => { for (const e of g.drain()) if (e.type === 'coilReady') ready++; };
+    while (sv.coil < 1 && cards < 12) { toActive(g); scratchAll(g); note(); cards++; for (let i = 0; i < 200 && s.card?.state !== 'active' && s.card?.state !== 'enter'; i++) g.tick(STEP); note(); }
+    const charged = sv.coil === 1 && ready === 1 && cards >= 2 && cards <= 8;
+    toActive(g);
+    const c = s.card, n = c.data.cells.length, want = Math.min(n, Math.max(config.coilMin, Math.ceil(n * config.coilShare)));
+    const z = g.zap();
+    const evs = g.drain(), zapEv = evs.find(e => e.type === 'zap');
+    const opened = z.ok && z.cells === want && c.board.openCount === want && zapEv?.cells.length === want && sv.coil === 0 && sv.zaps === 1;
+    const again = g.zap().why === 'charge';                              // 放电本身不给线圈充电
+    // 硬涂层（刮片 0 级刮一遍只掉一部分）：放电也是一遍刮透
+    const hard = createGame({ seed: 82 }), hs = hard.state;
+    hs.save.power = 1e9; hs.save.coil = 1; hard.select(tiers.length - 1); hard.start(); toActive(hard);
+    const hz = hard.zap(), hc = hs.card;
+    const through = hz.ok && hc.board.openCount === hz.cells && hc.tier.hardness > 1;
+    // 小马达刮的只算一小部分
+    const m = createGame({ seed: 83 }), ms = m.state;
+    ms.save.lv.motor = 3; ms.save.motorOn = true; m.select(0); m.start();
+    for (let i = 0; i < 900 && ms.save.cards < 1; i++) m.tick(STEP);
+    const slow = ms.save.cards >= 1 && ms.save.coil > 0 && ms.save.coil < 0.25;
+    const noCard = (() => { const x = createGame({ seed: 84 }); x.state.save.coil = 1; x.state.save.auto = false; x.start(); toActive(x); scratchAll(x); return x.zap().why === 'card'; })();
+    // 总闸只有一整格：线圈劈不了，电留着，卡一点没动
+    const fin = createGame({ seed: 85 }), fs = fin.state;
+    fs.save.power = goal.cost; fs.save.coil = 1; fin.start(); toActive(fin); fin.buyGoal(); scratchAll(fin); wait(fin, 3); toActive(fin);
+    fs.save.coil = 1;
+    const fz = fin.zap();
+    const goalNo = fs.card?.index === -1 && fs.card.state === 'active' && fz.ok === false && fz.why === 'goal' && fs.save.coil === 1 && fs.card.board.openCount === 0 && fs.phase === 'playing';
+    const why = Object.entries({ empty, charged, opened, again, through, slow, noCard, goalNo }).filter(([, v]) => !v).map(([k]) => k).join();
+    return { pass: !why, detail: why ? `没过：${why}（充满用了 ${cards} 张，线圈 ${sv.coil}，马达 ${ms.save.coil.toFixed(3)}）` : `亲手刮 ${cards} 张充满；放一次电劈开 ${want}/${n} 格，硬涂层也一遍刮透；小马达刮的只算 ${Math.round(config.coilMotor * 100)}%；总闸劈不动` };
+  });
+
+  check('dealer_switch', () => {
+    const g = createGame({ seed: 91 }), s = g.state;
+    g.start(); finishCard(g);
+    const autoOn = s.save.auto === true && !!s.card;                     // 开着：下一张自己上
+    toActive(g); g.toggle('auto');
+    scratchAll(g); for (let i = 0; i < 200 && s.card; i++) g.tick(STEP);
+    const off = s.card === null;                                         // 关了：桌上空着，等人来买
+    g.drain();
+    g.toggle('auto');
+    const on = !!s.card && s.card.state === 'enter' && g.drain().some(e => e.type === 'card');      // 桌上空着的时候打开：马上发一张
+    const fresh = newGame({ seed: 92 });                                 // 发卡机没放出来之前：拨开关不发卡
+    fresh.start(); finishCard(fresh);
+    const before = fresh.state.card === null;
+    fresh.toggle('auto'); fresh.toggle('auto');
+    const locked = before && fresh.state.card === null;
+    return { pass: autoOn && off && on && locked, detail: '发卡机开着，刮完自己发下一张；关了就不发；桌上空着的时候打开，马上发一张' };
+  });
+
+  check('new_desk_tools_come_with_hints', () => {
+    const d = defaultSave(), had = ['rack', 'shop', 'auto', 'combo', 'size', 'luck', 'charged', 'motor', 'goal', 'hover'];
+    // 上一版（有解锁记录、没有回炉口和线圈）的存档：这两样照常一样一样放出来，各带提示
+    const prev = newGame({ seed: 93, save: { ...d, power: 900, spark: 5, totalPower: 2600, cards: 40, top: 2, sel: 0, reach: 2, un: Object.fromEntries(had.map(k => [k, 1])), unAt: 40, hints: { scratch: 1, rack: 1, edge: 1 } } });
+    const seen = [], at = [];
+    const note = g => { for (const e of g.drain()) if (e.type === 'feature') { seen.push(e.id); at.push(g.state.save.cards); } };
+    prev.start(); note(prev);
+    const none = seen.length === 0 && !prev.has('bin') && !prev.has('coil') && prev.has('auto');
+    for (let i = 0; i < 8; i++) { toActive(prev); scratchAll(prev); note(prev); for (let k = 0; k < 200 && prev.state.card?.state !== 'active' && prev.state.card?.state !== 'enter'; k++) prev.tick(STEP); note(prev); }
+    const stepwise = seen.join() === 'bin,coil' && at[1] - at[0] >= unlockGap && !prev.state.save.hints.bin;
+    // 回炉口是在某张卡刮完的那一刻放出来的：那张卡还甩不了（回炉口要等它走了才摆上桌），下一张起才行
+    const later = newGame({ seed: 95, save: { ...d, cards: 40, un: Object.fromEntries(had.map(k => [k, 1])), unAt: 30, hints: { scratch: 1, rack: 1, edge: 1 } } });
+    later.start(); toActive(later); scratchAll(later);
+    const notYet = later.has('bin') && later.state.card.canToss === false && !later.hold(true) && !later.toss(true).ok;
+    const binAt = later.state.save.binAt === later.state.save.cards && later.state.save.cards > unlocks.find(u => u.id === 'bin').when.cards + config.binLearn;
+    for (let k = 0; k < 200 && later.state.card?.state !== 'active'; k++) later.tick(STEP);
+    scratchAll(later);
+    // 放得晚的回炉口，头几张也多等一会儿（卡上有手势提示）；嫌慢点一下，还是马上走
+    const lc = later.state.card;
+    const longest = Math.max(config.binWait, config.holdBig) + 0.3;      // 平常最久也就停这么长
+    wait(later, longest);
+    const learns = binAt && lc.state === 'resolved' && config.binLearnWait > longest + 0.2;
+    later.skip(); later.tick(STEP);
+    const skips = lc.state === 'exit';
+    for (let k = 0; k < 200 && later.state.card?.state !== 'active'; k++) later.tick(STEP);
+    scratchAll(later);
+    const nextOne = later.state.card.canToss === true && later.hold(true) && later.toss(true).ok;
+    // 更早的（没有解锁记录的）老存档：别的悄悄补齐，这两样也留着照常提示
+    const old = newGame({ seed: 94, save: { v: d.v, power: 900, spark: 5, totalPower: 2600, cards: 31, wins: 12, top: 2, lv: { edge: 3, size: 1, luck: 0, motor: 0 }, sel: 0 } });
+    old.start();
+    const quiet = old.drain().every(e => e.type !== 'feature') && old.has('auto') && !old.has('bin') && !old.has('coil') && !old.state.save.hints.bin && !old.state.save.hints.dealer && old.state.save.hints.scratch === 1;
+    const since = unlocks.filter(u => u.since).map(u => u.id).join() === 'bin,coil';
+    const ok = none && stepwise && quiet && since && notYet && learns && skips && nextOne;
+    return { pass: ok, detail: ok ? `老存档读进来不会悄悄多出东西：回炉口、放电线圈在第 ${at.join('、')} 张后先后放出来，各提示一次；回炉口从放出来的下一张卡起才能甩` : `没过：${JSON.stringify({ none, stepwise, quiet, since, notYet, learns, skips, nextOne, seen, at })}` };
   });
 
   check('old_saves_keep_what_they_had', () => {

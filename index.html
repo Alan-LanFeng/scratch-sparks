@@ -68,6 +68,16 @@
       <button id="primary" type="button" hidden></button>
     </div>
     <div id="mark" hidden aria-hidden="true"><i></i><span>按住，来回刮</span></div>
+    <button id="dealer" class="prop" type="button" hidden aria-label="发卡机" title="发卡机：刮完一张，它自己发下一张。点一下开关">
+      <i class="lamp"></i><img id="dealer-ico" alt=""><b id="dealer-n"></b><i class="slot"></i>
+    </button>
+    <div id="bin" class="prop" hidden aria-label="回炉口">
+      <i class="hole"></i><b id="bin-n"></b>
+    </div>
+    <button id="coil" class="prop" type="button" hidden aria-label="放电线圈" title="放电线圈：亲手刮卡给它充电，充满了点一下">
+      <i class="ring"></i><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M13.8 1.5 4.6 13.3h5.2l-1.7 9.2 9.3-11.9h-5.3z"/></svg><kbd>Z</kbd>
+    </button>
+    <div id="fling" hidden aria-hidden="true"><i></i><span>按住卡，往回炉口一甩</span></div>
     <div id="tips" aria-live="polite"></div>
     <span id="badge"></span>
   </main>
@@ -115,7 +125,7 @@
     <h2>设置</h2>
     <div id="setting-list"></div>
     <p id="render-info" class="how"></p>
-    <p class="how">按住拖动：刮卡　空格：刮开下一格<br>1–6：换卡　G：买终局卡　M：静音</p>
+    <p class="how">按住拖动：刮卡　空格：刮开下一格<br>1–6：换卡　G：买终局卡　M：静音<span id="keys-more"></span></p>
     <div class="row">
       <button id="close-settings" class="big" type="button">回去刮卡</button>
       <button id="reset" class="ghost" type="button">重新开始</button>

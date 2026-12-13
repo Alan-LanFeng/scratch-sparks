@@ -1,5 +1,6 @@
 // 刮出火花 · 主程序：把游戏核心、渲染、声音和界面接在一起。
 // 打击感（震屏、顿帧、闪光、冲击波、电弧、飞字、火花）也都在这个文件里，强度在 config.js 的 juice。
+// 桌上的三样东西（发卡机、回炉口、放电线圈）是 DOM 元素，摆位在 layout()，抓卡甩卡在「指针」那一段。
 // 数值在 config.js，规则在 rules.js / game.js，画面在 gpu.js（WebGPU）和 fallback.js（Canvas 2D）。
 import { config, juice, tiers, goal, upgrades, edgeNames, foils, unlocks } from './config.js';
 import { createGame } from './game.js';
@@ -66,6 +67,11 @@ let wasOpen = { rack: false, shop: false };
 let sparkBudget = 4, lastSparkPulse = 0;
 let toastTimer = 0, saveTimer = 0;
 let renderWhy = '';
+// 桌上的三样东西。desk：它们摆在哪儿（CSS 像素，圆心）；grab：手里抓着的卡；drag：卡被拖离原位多少；toss：甩出去的那一下
+const dealerEl = $('dealer'), binEl = $('bin'), coilEl = $('coil');
+const desk = { mode: 'row', ds: 60, dealer: { x: 0, y: 0 }, bin: { x: 0, y: 0, r: 30 }, coil: { x: 0, y: 0 } };
+const drag = { x: 0, y: 0, rot: 0, lift: 0 };
+let grab = null, toss = null, tossFx = null, coilNudged = false;
 
 // ---------- 小工具 ----------
 function setText(el, str) { if (el._t !== str) { el._t = str; el.textContent = str; } }
@@ -324,11 +330,16 @@ function layout() {
   renderer?.resize(view.w * dpr, view.h * dpr);
   const short = view.h < 520;            // 横着拿的手机：上下很挤，留白收到最小
   const s = $('stage').getBoundingClientRect(), pad = short ? 6 : 14, room = view.w < 700 ? 0.97 : 0.88;
-  const boxW = Math.max(120, s.width - pad * 2), boxH = Math.max(75, s.height - pad * 2 - DOCK_SPACE);
-  let k = Math.min(boxW * room / config.cardW, boxH * (short ? 1 : 0.92) / config.cardH, 1.6);
-  // 开局两边的栏还没出来，桌面是整块的：卡片可以大一些，但不超过栏出来以后的 1.45 倍，免得到时候缩得太猛
-  if (appEl.classList.contains('no-rack') && !NARROW.matches) k = Math.min(k, Math.max(120, boxW - RAILS_W) * room / config.cardW * 1.45);
-  rest = { cx: s.left + s.width / 2, cy: s.top + pad + boxH / 2, hw: config.cardW * k / 2, hh: config.cardH * k / 2 };
+  const boxW = Math.max(120, s.width - pad * 2);
+  let boxH = Math.max(75, s.height - pad * 2 - DOCK_SPACE), boxTop = s.top + pad;
+  const fit = () => {
+    let k = Math.min(boxW * room / config.cardW, boxH * (short ? 1 : 0.92) / config.cardH, 1.6);
+    // 开局两边的栏还没出来，桌面是整块的：卡片可以大一些，但不超过栏出来以后的 1.45 倍，免得到时候缩得太猛
+    if (appEl.classList.contains('no-rack') && !NARROW.matches) k = Math.min(k, Math.max(120, boxW - RAILS_W) * room / config.cardW * 1.45);
+    rest = { cx: s.left + s.width / 2, cy: boxTop + boxH / 2, hw: config.cardW * k / 2, hh: config.cardH * k / 2 };
+  };
+  fit();
+  placeDesk(s, short, room => { boxTop += room; boxH = Math.max(75, boxH - room); fit(); });
   const center = el => { const r = el.getBoundingClientRect(); return [(r.left + r.width / 2) * dpr, (r.top + r.height / 2) * dpr]; };
   dest.power = center($('res-power').querySelector('.ico'));
   dest.spark = center($('res-spark').querySelector('.ico'));
@@ -341,6 +352,35 @@ function layout() {
   combo.style.top = Math.round(rest.cy - rest.hh + 14) + 'px';
   dock.style.top = Math.round(rest.cy + rest.hh + 16 - s.top) + 'px';   // 提示紧跟在卡下面
   appEl.classList.toggle('tight', s.bottom - (rest.cy + rest.hh + 16 + 30) < 96);      // 卡片下面地方小：提示卡收紧一点
+}
+
+// 桌上的三样东西按放出来的先后从左往右排：发卡机、回炉口、放电线圈。
+// 平时排在卡片上方靠左；上面没地方（横着拿的手机，卡片是按高度定的）就竖着排到卡片右边；两边都没地方，卡片往下让出一行。
+function placeDesk(s, short, makeRoom) {
+  if (!(has('auto') || has('bin') || has('coil'))) return;
+  const ds = short ? 46 : view.w < 700 ? 50 : 60, dw = Math.round(ds * 1.3), gap = 8;
+  const top = () => rest.cy - rest.hh - s.top, side = s.right - (rest.cx + rest.hw);
+  let mode = top() >= ds + 14 ? 'row' : side >= dw + 40 ? 'col' : '';
+  if (!mode) { makeRoom(ds + 14 - Math.max(0, top())); mode = 'row'; }
+  // 排在上面时，再往上还得留一行给顶上那句一闪而过的提示：差一点就让卡片往下挪一点
+  if (mode === 'row' && top() < ds + 52) makeRoom(Math.min(36, (ds + 52 - top()) * 2));
+  const put = (el, x, y) => { const l = Math.round(x) + 'px', t = Math.round(y) + 'px'; if (el._l !== l) { el._l = l; el.style.left = l; } if (el._tp !== t) { el._tp = t; el.style.top = t; } };
+  let dx, dy, bx, by, cx, cy;      // 三样东西各自的左上角
+  if (mode === 'row') {
+    dx = rest.cx - rest.hw; dy = by = cy = rest.cy - rest.hh - 10 - ds;
+    bx = dx + dw + gap; cx = bx + ds + gap;
+  } else {
+    dx = rest.cx + rest.hw + 34; dy = rest.cy - rest.hh + 2;
+    bx = cx = dx + (dw - ds) / 2; by = dy + ds + gap; cy = by + ds + gap;
+  }
+  put(dealerEl, dx, dy); put(binEl, bx, by); put(coilEl, cx, cy);
+  if (desk.ds !== ds) $('stage').style.setProperty('--ds', ds + 'px');
+  desk.mode = mode; desk.ds = ds;
+  desk.dealer = { x: dx + dw / 2, y: dy + ds - 6 };      // 出卡口
+  desk.bin = { x: bx + ds / 2, y: by + ds / 2, r: ds / 2 };
+  desk.coil = { x: cx + ds / 2, y: cy + ds / 2 };
+  const fl = $('fling'), fy = rest.cy + rest.hh * 0.1, tf = `translate(${rest.cx.toFixed(1)}px,${fy.toFixed(1)}px)`;
+  if (fl._tf !== tf) { fl._tf = tf; fl.style.transform = tf; fl.style.setProperty('--fx', (desk.bin.x - rest.cx).toFixed(1) + 'px'); fl.style.setProperty('--fy', (desk.bin.y - fy).toFixed(1) + 'px'); }
 }
 
 // ---------- 粒子 ----------
@@ -576,21 +616,27 @@ function applyUnlocks(instant) {
   gate('goal', has('goal'), $('goal'), pop);
   tierEls.forEach((el, i) => { showIf(el, i <= sv.reach + 1, pop); setClass(el, 'tease', i === sv.reach + 1); });      // 买得起过的都摆出来，后面再露一张当目标
   for (const kind of Object.keys(upgrades)) showIf(upEls[kind].el, game.upOpen(kind), pop);
-  showIf(autoToggle, has('auto'), pop);
   showIf(hoverToggle, has('hover'), pop);
+  showIf(dealerEl, has('auto'), pop); showIf(binEl, has('bin'), pop); showIf(coilEl, has('coil'), pop);
+  const keys = [has('coil') ? 'Z：线圈放电' : '', has('bin') ? 'B：甩进回炉口' : '', has('auto') ? 'A：发卡机开关' : ''].filter(Boolean).join('　');
+  const more = $('keys-more');
+  if (more._t !== keys) { more._t = keys; more.replaceChildren(...(keys ? [document.createElement('br'), keys] : [])); }
 }
+const DESK_AT = ['dealer', 'bin', 'coil'];
 const sideText = at => {
   if (at === 'goal') return '↑ 上面';
   if (at === 'combo') return '↗ 卡片右上角';
   if (at === 'card') return '桌上这张';
+  if (DESK_AT.includes(at)) return desk.mode === 'col' ? '→ 卡片右边' : '↖ 卡片左上方';
   const rack = at === 'rack' || at === 'tier';
   return NARROW.matches ? `↓ 点下面的「${rack ? '卡架' : '升级'}」` : rack ? '← 左边的卡架' : '→ 右边';
 };
 function tipTargets(t) {
   if (t.at === 'goal') return [$('goal')];
   if (t.at === 'combo' || t.at === 'card') return [];
+  if (DESK_AT.includes(t.at)) return [t.at === 'dealer' ? dealerEl : t.at === 'bin' ? binEl : coilEl];      // 桌上的东西一直看得见，不用先点开抽屉
   const rack = t.at === 'rack' || t.at === 'tier';
-  const inner = t.at === 'rack' ? [tierEls[1]] : t.at === 'tier' ? [tierEls[t.index]] : t.at === 'auto' ? [autoToggle] : t.at === 'hover' ? [hoverToggle] : (t.ups || []).map(k => upEls[k].el);
+  const inner = t.at === 'rack' ? [tierEls[1]] : t.at === 'tier' ? [tierEls[t.index]] : t.at === 'hover' ? [hoverToggle] : (t.ups || []).map(k => upEls[k].el);
   return NARROW.matches ? [tabBtn[rack ? 'rack' : 'shop'], ...inner] : inner;      // 手机上先得点开下面的按钮
 }
 function setNew(el, on) {
@@ -598,7 +644,7 @@ function setNew(el, on) {
   el._nw = on;
   if (on) { const b = document.createElement('i'); b.className = 'nw'; b.textContent = '新'; el.append(b); } else el.querySelector(':scope > .nw')?.remove();
 }
-const freshEl = key => { const [k, v] = key.split(':'); return k === 'tier' ? tierEls[+v] : k === 'up' ? upEls[v]?.el : v === 'auto' ? autoToggle : hoverToggle; };
+const freshEl = key => { const [k, v] = key.split(':'); return k === 'tier' ? tierEls[+v] : k === 'up' ? upEls[v]?.el : k === 'dk' ? (v === 'bin' ? binEl : v === 'coil' ? coilEl : dealerEl) : hoverToggle; };
 function markFresh(key, sec = 45) { fresh.set(key, sec); }
 function unFresh(key) { if (fresh.delete(key)) setNew(freshEl(key), false); }
 // 小建议（带 ok 的）排在最后：新东西的提示先说，它一摆出来就该有话
@@ -657,17 +703,17 @@ function updateTips(dt) {
     if (tipQ.length) openTip(tipQ.shift());
   }
   if (frozen) return;
-  const open = { rack: !NARROW.matches || $('rack').classList.contains('open'), shop: !NARROW.matches || $('shop').classList.contains('open') };
+  const open = { rack: !NARROW.matches || $('rack').classList.contains('open'), shop: !NARROW.matches || $('shop').classList.contains('open'), desk: true };
   // 手机上：抽屉拉开看过、又合上了，里面的「新」字就摘掉
-  const seen = { rack: NARROW.matches && wasOpen.rack && !open.rack, shop: NARROW.matches && wasOpen.shop && !open.shop };
+  const seen = { rack: NARROW.matches && wasOpen.rack && !open.rack, shop: NARROW.matches && wasOpen.shop && !open.shop, desk: false };
   wasOpen = open;
   let rackNew = false, shopNew = false;
   for (const [key, t] of fresh) {
-    const side = key.startsWith('tier') ? 'rack' : 'shop';
+    const side = key.startsWith('tier') ? 'rack' : key.startsWith('dk') ? 'desk' : 'shop';      // dk：桌上的东西，一直看得见
     if (seen[side] || (open[side] && t <= dt)) { unFresh(key); continue; }
     if (open[side]) fresh.set(key, t - dt);      // 看得见的时候才倒数
     setNew(freshEl(key), true);
-    if (side === 'rack') rackNew = true; else shopNew = true;
+    if (side === 'rack') rackNew = true; else if (side === 'shop') shopNew = true;
   }
   setNew(tabBtn.rack, rackNew && !open.rack); setNew(tabBtn.shop, shopNew && !open.shop);
 }
@@ -689,7 +735,9 @@ function flushUnlocks() {
     const u = UN[e.id];
     for (const k of u.ups || []) markFresh('up:' + k);
     if (e.id === 'rack' && game.state.save.reach >= 1) markFresh('tier:1');
-    if (e.id === 'auto' || e.id === 'hover') markFresh('tg:' + e.id, 30);
+    if (e.id === 'hover') markFresh('tg:hover', 30);
+    if (e.id === 'auto' || e.id === 'bin' || e.id === 'coil') markFresh('dk:' + e.id, 30);
+    if (e.id === 'auto') game.noteHint('dealer');
     if (e.id === 'hover' && (!CAN_HOVER || NARROW.matches)) continue;      // 没有鼠标的设备用不上，不弹提示
     pushTip({ id: u.id, kind: u.kind, name: u.name, text: u.text || upgrades[u.ups[0]].desc + '。', at: u.at, ups: u.ups });
   }
@@ -705,6 +753,12 @@ function updateMark() {
   const tf = `translate(${rest.cx.toFixed(1)}px,${rest.cy.toFixed(1)}px)`, sw = Math.round(rest.hw * 0.42) + 'px';
   if (el._tf !== tf) { el._tf = tf; el.style.transform = tf; }
   if (el._sw !== sw) { el._sw = sw; el.style.setProperty('--sw', sw); }
+}
+// 回炉口刚放出来、还一次没甩进去过：刮完的卡上有一个圈甩向回炉口
+function updateFling() {
+  const s = game.state, c = s.card;
+  const on = !s.save.hints.bin && s.phase === 'playing' && !!c && c.state === 'resolved' && !!c.canToss && !!c.byHand && !grab && !binEl.hidden && $('settings').hidden;
+  setHidden($('fling'), !on);
 }
 
 // ---------- 游戏事件 → 画面和声音 ----------
@@ -826,11 +880,49 @@ function onWin() {
   sdkCall(sdk => sdk?.device?.vibrate?.('heavy'));
   saveNow();
 }
+// 卡飞进回炉口的那一下：回炉口一缩一亮，溅一圈火星，回收的火花飞去计数器
+function binGulp(f) {
+  const b = desk.bin, d = view.dpr, gr = grain(), x = b.x * d, y = b.y * d;
+  replay(binEl, 'gulp');
+  if (f.streak >= 2) { setText($('bin-n'), '×' + f.streak); replay($('bin-n'), 'bump'); }
+  audio.bin(f.streak, f.clean);
+  addTrauma(f.clean ? 0.16 : 0.07);
+  renderer.spawn(5, x, y, 0, 0, 0.4, b.r * (f.clean ? 3.4 : 2.3) * d, [...CYAN, 0.9]);
+  for (let i = 0, n = amount(f.clean ? 18 : 9); i < n; i++) {
+    const a = rand(0, 6.28), sp = rand(120, 480) * d;
+    renderer.spawn(3, x, y, Math.cos(a) * sp, Math.sin(a) * sp, rand(0.2, 0.45), rand(1.3, 2.4) * gr, [...pick([CYAN, WHITE, PINK]), 1]);
+  }
+  if (has('shop')) for (let i = 0, n = Math.min(6, f.spark); i < n; i++) {
+    const a = rand(0, 6.28), sp = rand(40, 130) * d;
+    renderer.spawn(2, x, y, Math.cos(a) * sp, Math.sin(a) * sp, rand(0.45, 0.65), rand(5, 8) * gr, [...CYAN, 0.95], dest.spark[0], dest.spark[1]);
+  }
+  floatText(`${f.clean ? '正中！' : ''}+${fmt(f.spark)} 火花`, b.x, b.y - b.r - 2, f.clean ? 'good' : 'hint');
+  if (f.clean) { shockwave(b.x, b.y, 0.3); flashScreen(0.12, CYAN); }
+  after(0.5, () => { inFlight.spark = Math.max(0, inFlight.spark - f.spark); replay($('res-spark'), 'pulse'); });
+  sdkCall(sdk => sdk?.device?.vibrate?.('light'));
+}
+// 线圈放电：从线圈到要劈开的每一格各打一道电弧
+function onZap(e) {
+  const from = desk.coil;
+  for (const rect of e.cells) { const q = toCss(rect.x + rect.w / 2, rect.y + rect.h / 2); addArc(from.x, from.y, q[0], q[1], ACID, { w: 3, life: 0.45, jag: 0.2 }); }
+  replay(coilEl, 'fire');
+  flashScreen(0.32, ACID);
+  addTrauma(0.4);
+  punch(0.9, 0.02);
+  shockwave(from.x, from.y, 0.45);
+  audio.zap(1); audio.coilFire();
+  unFresh('dk:coil');
+  if (tip?.at === 'coil') closeTip();
+  sdkCall(sdk => sdk?.device?.vibrate?.('medium'));
+  saveSoon();
+}
 function handle(e) {
   const s = game.state;
   switch (e.type) {
     case 'card': {
       const c = e.card;
+      toss = null; drag.x = drag.y = drag.rot = drag.lift = 0;
+      if (has('auto')) replay(dealerEl, 'deal');
       faceCanvas = drawFace(c.data, c.tier, null, faceCanvas);
       renderer.setCard({ face: faceCanvas, card: c.data, tier: c.tier });
       fx.flash = 0; fx.dim = 0; fx.dimTo = 0; fx.tension = 0; fx.tensionTo = 0;
@@ -851,7 +943,7 @@ function handle(e) {
       break;
     case 'stamps':
       if (!s.save.hints.scratch && e.src !== 'motor') { game.noteHint('scratch'); if (s.card) setStatus(s.card.tier.hint); }
-      if (e.src === 'key') for (const st of e.list) st.heat = 0.3;   // 按键整格刮开：余热调暗，免得一整格发白
+      if (e.src === 'key' || e.src === 'zap') for (const st of e.list) st.heat = e.src === 'zap' ? 0.55 : 0.3;   // 按键、放电整格刮开：余热调暗，免得一整格发白
       renderer.stamp(e.list);
       lastScratch = { x: e.x, y: e.y };
       fx.scratch = Math.min(1, fx.scratch + 0.22 + e.list.length * 0.05);
@@ -871,10 +963,30 @@ function handle(e) {
       audio.slide(!!e.card.result?.win);
       if (e.card.result?.win && e.card.result.size >= 3 && !e.card.result.goal && !isCalm()) explodeCard(e.card);
       break;
+    case 'toss':                         // 甩出去了。进没进的效果等卡飞到了再放（见 gone）
+      audio.toss();
+      tossFx = e;
+      if (e.hit) { inFlight.spark += e.spark; unFresh('dk:bin'); if (tip?.at === 'bin') closeTip(); }
+      else after(0.22, () => { replay(binEl, 'shake'); audio.binMiss(); floatText(pick(['偏了', '差一点', '没进']), desk.bin.x, desk.bin.y - desk.bin.r - 2, 'bad'); });
+      saveSoon();
+      break;
+    case 'zap': onZap(e); break;
+    case 'coilReady':
+      if (s.card && s.card.index < 0) break;      // 总闸在桌上：用不上，不吆喝
+      audio.coilReady();
+      replay(coilEl, 'reveal');
+      // 第一次充满：说一句怎么放。已经放过电的不说
+      if (!s.save.hints.coil && !coilNudged && tip?.at !== 'coil' && !tipQ.some(t => t.at === 'coil')) {
+        coilNudged = true;
+        pushTip({ kind: '小建议', name: '线圈充满了', at: 'coil', secs: 7, ok: () => game.state.save.coil >= 1 && !game.state.save.hints.coil && !(game.state.card && game.state.card.index < 0), text: CAN_HOVER && !NARROW.matches ? '点一下线圈，或者按 Z：一道闪电替你劈开几格。' : '点一下线圈：一道闪电替你劈开几格。' });
+      }
+      break;
     case 'gone':
       renderer.clearCard();
       fx.charge = 0; fx.tensionTo = 0;
       cardFx = null;
+      if (tossFx) { const f = tossFx; tossFx = null; if (f.hit) binGulp(f); }
+      toss = null;
       flushUnlocks();
       break;
     case 'upgrade': {
@@ -894,6 +1006,13 @@ function handle(e) {
     case 'toggle':
       if (e.key === 'muted') audio.setMuted(e.value);
       if (e.key === 'calm') applyCalm();
+      if (e.key === 'auto') {            // 发卡机的开关
+        audio.flip(e.value);
+        replay(dealerEl, 'deal');
+        toast(e.value ? '发卡机开了：刮完一张，自己发下一张' : '发卡机关了：点按钮才发下一张');
+        unFresh('dk:auto');
+        if (tip?.at === 'dealer') closeTip();
+      }
       unFresh('tg:' + e.key);
       saveSoon();
       break;
@@ -913,6 +1032,8 @@ function handle(e) {
       timers = [];
       jz.waves = []; jz.arcs = []; jz.stop = 0;
       cardFx = null; popRoll = null;
+      grab = null; toss = null; tossFx = null; coilNudged = false; drag.x = drag.y = drag.rot = drag.lift = 0;
+      setClass(binEl, 'armed', false); setText($('bin-n'), '');
       inFlight = { power: 0, spark: 0 };
       shown.power = s.save.power; shown.spark = 0;
       markSeen(); fallbackNoted = false;
@@ -932,6 +1053,12 @@ function begin() {
   audio.unlock();
   $('title').hidden = true;
   game.start();
+  // 上一版的「自动续卡」开关搬到了桌面上：已经有它的存档，说一声它现在在哪儿
+  if (has('auto') && !game.state.save.hints.dealer) {
+    game.noteHint('dealer');
+    markFresh('dk:auto', 30);
+    pushTip({ kind: '新功能', name: '发卡机', at: 'dealer', text: '「自动续卡」搬到桌面上了：刮完一张，它自己发下一张。点它一下可以关掉。' });
+  }
   sdkCall(sdk => sdk?.lifecycle?.gameplayStart?.());
   return true;
 }
@@ -986,6 +1113,33 @@ function scratchNextCell() {
   return game.scratchCell(k);
 }
 function toggleMute() { game.toggle('muted'); }
+// 线圈放电。没充满、桌上没有能劈的卡：晃一下，说一句为什么
+function fireCoil() {
+  const s = game.state;
+  if (!has('coil') || s.phase !== 'playing') return false;
+  const r = game.zap();
+  if (r.ok) return true;
+  audio.deny();
+  replay(coilEl, 'shake');
+  toast(r.why === 'charge' ? `线圈充了 ${Math.round(s.save.coil * 100)}%，亲手刮卡给它充电` : r.why === 'goal' ? '总闸太硬，闪电劈不动：得亲手刮开' : '线圈满了，等下一张卡上桌再放');
+  return false;
+}
+// 把桌上这张刮完的卡甩出去。vx、vy：松手时的速度（CSS 像素/秒）；hit：进没进回炉口；clean：是不是正对着
+function tossCard(vx, vy, hit, clean = false) {
+  const c = game.state.card;
+  if (!c || c.state !== 'resolved' || !c.canToss) return false;
+  const b = desk.bin, speed = Math.hypot(vx, vy) || 1, cap = Math.min(1, 2600 / speed);
+  const from = { x: pose.cx, y: pose.cy, rot: pose.rot, k: pose.hw / rest.hw };
+  if (!game.toss(hit, clean).ok) return false;
+  toss = { ...from, vx: vx * cap, vy: vy * cap, spin: (vx >= 0 ? 1 : -1) * rand(5, 9), hit, bx: b.x, by: b.y };
+  drag.x = drag.y = drag.rot = drag.lift = 0;
+  return true;
+}
+// 不用甩的办法（键盘 B、验收脚本）：直接送进回炉口，算普通的一进
+function tossToBin(hit = true, clean = false) {
+  const b = desk.bin, dx = b.x - pose.cx, dy = b.y - pose.cy, d = Math.hypot(dx, dy) || 1;
+  return tossCard((hit ? dx : -dx) / d * 1500, dy / d * 1500, hit, clean);
+}
 function closeSheets() {
   for (const id of ['rack', 'shop']) $(id).classList.remove('open');
   for (const b of $('tabs').children) b.classList.remove('on');
@@ -995,23 +1149,72 @@ function canScratch() {
   return booted && !hostPaused && s.phase === 'playing' && s.card?.state === 'active';
 }
 
-// ---------- 指针：按住拖动就是刮 ----------
+// ---------- 指针：按住拖动就是刮；刮完的卡按住能抓起来，往回炉口甩 ----------
 const onCard = (p, m = 0) => p.x >= -m && p.x <= config.cardW + m && p.y >= -m && p.y <= config.cardH + m;
+// 抓着卡的时候记指针的速度（最近几十毫秒的平均），松手时用它判断甩没甩、往哪儿甩
+function trackGrab(ev) {
+  const g = grab, dtm = (ev.timeStamp - g.lt) / 1000;
+  if (dtm > 0.0005) {
+    const a = 1 - Math.exp(-dtm / 0.04);
+    g.vx += ((ev.clientX - g.px) / dtm - g.vx) * a;
+    g.vy += ((ev.clientY - g.py) / dtm - g.vy) * a;
+    g.px = ev.clientX; g.py = ev.clientY; g.lt = ev.timeStamp;
+  }
+  g.x = ev.clientX; g.y = ev.clientY; g.lm = performance.now();
+  g.far = Math.max(g.far, Math.hypot(g.x - g.x0, g.y - g.y0));
+}
+// 松手。没怎么动：算点了一下，卡直接走。拖到回炉口上松手，或者甩得够快：甩出去，方向对着回炉口就进。否则放回桌上。
+function endGrab(cancel) {
+  const g = grab;
+  grab = null;
+  setClass(binEl, 'armed', false);
+  const c = game.state.card;
+  if (!c || c.state !== 'resolved' || !c.held) return;
+  if (cancel) { game.hold(false); return; }
+  const now = performance.now();
+  if (g.far < 7 && now - g.t0 < 450) { game.hold(false); game.skip(); return; }
+  const stopped = now - g.lm > 90, vx = stopped ? 0 : g.vx, vy = stopped ? 0 : g.vy, speed = Math.hypot(vx, vy);
+  const b = desk.bin, dx = b.x - g.x, dy = b.y - g.y, dist = Math.hypot(dx, dy) || 1;
+  const over = dist <= b.r + 16;
+  if (!over && speed < Math.max(300, Math.min(view.w, view.h) * 0.6)) { game.hold(false); return; }
+  if (over) { tossCard(dx * 5, dy * 5, true, false); return; }
+  // 方向和「指针 → 回炉口」的夹角：回炉口本身的张角再加 17° 以内算进，差不多正对着算「正中」
+  const ang = Math.acos(Math.max(-1, Math.min(1, (vx * dx + vy * dy) / (speed * dist)))), open = Math.atan2(b.r, dist);
+  tossCard(vx, vy, ang <= open + 0.3, ang <= open * 0.8 + 0.06);
+}
 function bindPointer(cv) {
   cv.addEventListener('pointerdown', e => {
     audio.unlock();
     closeSheets();
     if (e.button > 0) return;
+    if (grab && e.pointerId !== grab.id) return;      // 手里抓着卡：别的手指不管，这次抓取还是原来那根手指的
     e.preventDefault();
     const p = toLogical(e.clientX, e.clientY);
     ptr.down = true; ptr.id = e.pointerId; ptr.type = e.pointerType || 'mouse';
     ptr.x = p.x; ptr.y = p.y; ptr.sx = e.clientX; ptr.sy = e.clientY; ptr.inside = onCard(p);
     try { cv.setPointerCapture(e.pointerId); } catch { /* 有的环境不支持 */ }
-    if (game.state.card?.state === 'resolved') { game.skip(); return; }
+    const c = game.state.card;
+    if (c?.state === 'resolved') {
+      // 回炉口放出来以后：按住刮完的卡能把它抓起来。只是点一下的话，和以前一样直接走（见 endGrab）
+      if (!grab && onCard(p, 8) && game.hold(true)) {
+        const now = performance.now();
+        grab = { id: e.pointerId, ox: e.clientX - pose.cx, oy: e.clientY - pose.cy, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, px: e.clientX, py: e.clientY, vx: 0, vy: 0, far: 0, t0: now, lm: now, lt: e.timeStamp };
+        setClass(binEl, 'armed', true);
+        audio.grab();
+        return;
+      }
+      game.skip();
+      return;
+    }
     if (canScratch() && onCard(p, 40)) game.scratch(p.x, p.y, p.x, p.y, 'hand');
   });
   cv.addEventListener('pointermove', e => {
     const list = e.getCoalescedEvents?.() ?? [];
+    if (grab && e.pointerId === grab.id) {      // 手里抓着卡：只记它往哪儿、多快
+      for (const ev of list.length ? list : [e]) trackGrab(ev);
+      ptr.sx = e.clientX; ptr.sy = e.clientY;
+      return;
+    }
     for (const ev of list.length ? list : [e]) {
       const p = toLogical(ev.clientX, ev.clientY);
       const pressing = ptr.down || (game.state.save.hover && (ev.pointerType || 'mouse') === 'mouse');
@@ -1026,9 +1229,14 @@ function bindPointer(cv) {
     if (ptr.id >= 0 && e.pointerId !== ptr.id) return;
     ptr.down = false; ptr.id = -1;
     if ((e.pointerType || 'mouse') !== 'mouse') ptr.inside = false;
+    if (grab) endGrab(e.type === 'pointercancel');
   };
   cv.addEventListener('pointerup', up);
   cv.addEventListener('pointercancel', up);
+  // 松手的消息没收到（切走了窗口、捕获丢了）：把卡放回桌上，不让它一直「抓在手里」
+  const drop = () => { if (!grab) return; ptr.down = false; ptr.id = -1; endGrab(true); };
+  cv.addEventListener('lostpointercapture', e => { if (grab && e.pointerId === grab.id) drop(); });
+  window.addEventListener('blur', drop);
   cv.addEventListener('pointerleave', () => { if (!ptr.down) ptr.inside = false; });
   cv.addEventListener('contextmenu', e => e.preventDefault());
 }
@@ -1070,7 +1278,6 @@ function makeToggle(parent, key, label, hint, invert = false) {
   toggleEls.push({ el: b, key, invert });
   return b;
 }
-const autoToggle = makeToggle($('toggles'), 'auto', '自动续卡', '刮完自动买下一张');
 const hoverToggle = makeToggle($('toggles'), 'hover', '免按住', '鼠标移到卡上就刮');
 const motorToggle = makeToggle($('toggles'), 'motorOn', '小马达', '替你自动刮');
 const tabBtn = { rack: $('tabs').querySelector('[data-sheet="rack"]'), shop: $('tabs').querySelector('[data-sheet="shop"]') };
@@ -1099,6 +1306,8 @@ function bindUi() {
   $('close-settings').addEventListener('click', () => { $('settings').hidden = true; });
   $('settings').addEventListener('click', e => { if (e.target === $('settings')) $('settings').hidden = true; });
   $('primary').addEventListener('click', () => { audio.unlock(); primaryAction(); $('primary').blur(); });
+  dealerEl.addEventListener('click', () => { audio.unlock(); if (game.state.phase === 'playing') game.toggle('auto'); dealerEl.blur(); });
+  coilEl.addEventListener('click', () => { audio.unlock(); fireCoil(); coilEl.blur(); });
   $('resume').addEventListener('click', () => { audio.unlock(); game.resume(); });
   confirmTwice($('restart'), () => game.reset());
   confirmTwice($('reset'), () => game.reset());
@@ -1127,6 +1336,9 @@ function bindUi() {
     if (/^Digit[1-6]$/.test(e.code)) { audio.unlock(); pickTier(Number(e.code.slice(5)) - 1); }
     else if (e.code === 'KeyM') toggleMute();
     else if (e.code === 'KeyG') { audio.unlock(); buyGoalNow(); }
+    else if (e.code === 'KeyZ') { audio.unlock(); fireCoil(); }
+    else if (e.code === 'KeyB') { audio.unlock(); if (!grab) tossToBin(); }
+    else if (e.code === 'KeyA') { audio.unlock(); if (has('auto') && s.phase === 'playing') game.toggle('auto'); }
     else if (e.code === 'Escape') { $('settings').hidden = true; closeSheets(); }
   });
   window.addEventListener('resize', layout);
@@ -1190,7 +1402,29 @@ function updateHud(dt) {
     if (t.el._p !== on) { t.el._p = on; t.el.setAttribute('aria-pressed', on); }
   }
   setHidden(motorToggle, sv.lv.motor === 0);
-  setHidden($('toggles'), !(has('auto') || has('hover') || sv.lv.motor > 0));
+  setHidden($('toggles'), !(has('hover') || sv.lv.motor > 0));
+
+  // 桌上的三样东西：发卡机上是下一张卡和手里的电还够发几张；回炉口上是连进了几张；线圈外圈是充了多少
+  const c = s.card;
+  if (has('auto')) {
+    const i = game.tierOpen(sv.sel) && game.canAfford(sv.sel) ? sv.sel : 0, t = tiers[i], left = t.cost ? Math.floor(sv.power / t.cost) : -1;
+    setClass(dealerEl, 'on', !!sv.auto);
+    if (dealerEl._i !== i) { dealerEl._i = i; $('dealer-ico').src = tierEls[i].querySelector('img').src; dealerEl.style.setProperty('--ink', t.inkA); }
+    setText($('dealer-n'), left < 0 ? '' : left > 99 ? '余99+' : '余' + left);
+  }
+  if (has('bin')) {
+    setClass(binEl, 'ready', !!c && c.state === 'resolved' && !!c.canToss && !grab && s.phase === 'playing');
+    if (s.bin.streak < 2) setText($('bin-n'), '');      // 连进数涨上去的那一下等卡飞到了再写（见 binGulp）
+  }
+  if (has('coil')) {
+    const kq = (Math.round(sv.coil * 40) / 40).toFixed(3);
+    if (coilEl._k !== kq) { coilEl._k = kq; coilEl.style.setProperty('--k', kq); }
+    const off = !!c && c.index < 0;      // 总闸在桌上：线圈用不上，暗着
+    setClass(coilEl, 'full', sv.coil >= 1 && !off); setClass(coilEl, 'off', off);
+  }
+  if (c && c.held && !grab) game.hold(false);      // 没人抓着却还「抓在手里」：放下（不该发生，发生了也不卡住）
+  const grabby = !!c && c.state === 'resolved' && !!c.canToss && s.phase === 'playing';
+  setClass(canvas, 'grabby', grabby && !grab); setClass(canvas, 'grabbing', !!grab);
   setClass($('mute'), 'off', sv.muted);
 
   // 连击牌：平时显示连了几张和加成，过载时显示倍数和剩余时间
@@ -1210,7 +1444,7 @@ function updateHud(dt) {
   if (idle) {
     const i = game.canAfford(sv.sel) ? sv.sel : 0;
     setText($('primary'), `${has('auto') ? '买' : '再来'}一张「${tiers[i].name}」 · ${tiers[i].cost ? fmt(tiers[i].cost) + ' 电' : '免费'}`);
-    setStatus(!has('auto') ? (NARROW.matches ? '点按钮，再来一张' : '点按钮或按空格，再来一张') : sv.auto ? '' : '自动续卡关着，点按钮买下一张');
+    setStatus(!has('auto') ? (NARROW.matches ? '点按钮，再来一张' : '点按钮或按空格，再来一张') : sv.auto ? '' : '发卡机关着，点按钮买下一张');
   }
 }
 
@@ -1220,21 +1454,49 @@ function cardPose() {
   if (!c) { p.alpha = 0; return p; }
   const move = isCalm() ? 0 : 1;
   let scale = 1;
-  if (c.state === 'enter') {            // 从上面拍下来
+  if (c.state === 'enter') {            // 从上面拍下来；发卡机装上以后，从它的出卡口滑出来
     const t = Math.min(1, c.t / config.enterTime), e = 1 - Math.pow(1 - t, 3);
-    scale = 1 + (1 - e) * 0.32 * move;
-    p.cy -= (1 - e) * rest.hh * 0.5 * move;
-    p.rot = (1 - e) * -0.1 * move;
-    p.alpha = Math.min(1, t * 3);
+    if (has('auto') && move) {
+      const o = desk.dealer;
+      p.cx = o.x + (rest.cx - o.x) * e; p.cy = o.y + (rest.cy - o.y) * e;
+      scale = 0.14 + 0.86 * e + 0.12 * Math.sin(e * Math.PI);
+      p.rot = (1 - e) * (desk.mode === 'col' ? 0.45 : -0.45);
+      p.alpha = Math.min(1, t * 4);
+    } else {
+      scale = 1 + (1 - e) * 0.32 * move;
+      p.cy -= (1 - e) * rest.hh * 0.5 * move;
+      p.rot = (1 - e) * -0.1 * move;
+      p.alpha = Math.min(1, t * 3);
+    }
+  } else if (c.state === 'exit' && c.tossed && toss) {      // 甩出去的：进了的拐进回炉口、越飞越小；没进的顺着甩的方向飞出去
+    const t = Math.min(1, c.t / config.tossTime);
+    if (toss.hit) {
+      const u = t * t * (3 - 2 * t), v = 1 - u, mx = toss.x + toss.vx * 0.1, my = toss.y + toss.vy * 0.1;
+      p.cx = v * v * toss.x + 2 * v * u * mx + u * u * toss.bx;
+      p.cy = v * v * toss.y + 2 * v * u * my + u * u * toss.by;
+      scale = toss.k * (1 - 0.9 * Math.pow(u, 0.7));
+      p.alpha = t < 0.82 ? 1 : Math.max(0, 1 - (t - 0.82) / 0.18);
+    } else {
+      p.cx = toss.x + toss.vx * c.t; p.cy = toss.y + toss.vy * c.t + 900 * c.t * c.t;
+      scale = toss.k * (1 - 0.35 * t);
+      p.alpha = Math.max(0, 1 - t * t);
+    }
+    p.rot = toss.rot + toss.spin * c.t;
   } else if (c.state === 'exit') {      // 中了往计数器那边飞走，没中掉下去，爆表的原地炸开
     const t = Math.min(1, c.t / config.exitTime), e = t * t, r = c.result;
     if (r?.win && r.size >= 3 && move) { scale = 1 + e * 0.25; p.alpha = Math.max(0, 1 - t * 2.4); }
     else if (r?.win) { p.cx -= e * view.w * 0.28 * move; p.cy -= e * view.h * 0.5 * move; p.rot = -e * 0.4 * move; scale = 1 - e * 0.45 * move; p.alpha = 1 - e; }
     else { p.cy += e * view.h * 0.5 * move; p.rot = e * 0.3 * move * (c.data.serial % 2 ? 1 : -1); p.alpha = 1 - e; }
-  } else if (move) {
-    const since = clock - landAt;       // 落桌时弹一下
-    if (since >= 0 && since < 0.6) scale *= 1 - 0.04 * Math.exp(-since * 9) * Math.cos(since * 34);
-    if (c.state === 'resolved' && c.result?.win) scale *= 1 + 0.03 * (c.result.size || 1) * Math.exp(-c.t * 5) * Math.sin(c.t * 22);
+  } else {
+    if (move) {
+      const since = clock - landAt;     // 落桌时弹一下
+      if (since >= 0 && since < 0.6) scale *= 1 - 0.04 * Math.exp(-since * 9) * Math.cos(since * 34);
+      if (c.state === 'resolved' && c.result?.win) scale *= 1 + 0.03 * (c.result.size || 1) * Math.exp(-c.t * 5) * Math.sin(c.t * 22);
+    }
+    if (c.state === 'resolved' && drag.lift > 0.001) {      // 抓在手里：跟着指针走，稍微缩一点像是拎起来了
+      p.cx += drag.x; p.cy += drag.y; p.rot = drag.rot;
+      scale *= 1 - 0.06 * drag.lift;
+    }
   }
   p.hw *= scale; p.hh *= scale;
   return p;
@@ -1323,6 +1585,18 @@ function loop(now) {
     }
   }
 
+  // 手里抓着卡：卡跟着指针走，横着甩得快就歪一点；松手没甩出去，弹回原位
+  if (grab) {
+    if (performance.now() - grab.lm > 60) { const k = Math.exp(-rdt * 20); grab.vx *= k; grab.vy *= k; }      // 指针停住了：速度很快归零
+    const k = 1 - Math.exp(-rdt * 38);
+    drag.x += (grab.x - grab.ox - rest.cx - drag.x) * k;
+    drag.y += (grab.y - grab.oy - rest.cy - drag.y) * k;
+    drag.rot += (Math.max(-0.3, Math.min(0.3, grab.vx * 0.00022)) - drag.rot) * (1 - Math.exp(-rdt * 12));
+    drag.lift += (1 - drag.lift) * (1 - Math.exp(-rdt * 16));
+  } else if (drag.lift > 0.001) {
+    const k = Math.exp(-rdt * 15);
+    drag.x *= k; drag.y *= k; drag.rot *= k; drag.lift *= k;
+  }
   // 卡片的位置和倾斜；鼠标在卡上时，按这一帧的倾斜重新算它指着卡面的哪一点
   pose = cardPose();
   updateTilt(dt, active);
@@ -1332,7 +1606,7 @@ function loop(now) {
   par.y += (py - par.y) * (1 - Math.exp(-rdt * 4));
   updateHud(dt);
   if (!s.card) flushUnlocks();      // 桌上没卡：新东西不用再等
-  updateTips(rdt); updateMark();
+  updateTips(rdt); updateMark(); updateFling();
 
   // 震屏：画布里整幅画面挪动，界面也跟着轻轻晃
   const shake = jz.trauma * jz.trauma, amp = juice.shakePx * shake + fx.energy * 1.1 * (calm ? 0.3 : 1), t = realTime;
@@ -1386,6 +1660,8 @@ window.__omGame = {
       power: s.save.power, spark: s.save.spark, totalPower: s.save.totalPower, cards: s.save.cards, wins: s.save.wins,
       levels: { ...s.save.lv }, selected: tiers[s.save.sel].id, combo: s.combo.n, overload: s.over.t > 0, top: s.save.top, won: s.save.won,
       unlocked: unlocks.filter(u => has(u.id)).map(u => u.id), reach: s.save.reach, tip: tip ? tip.name : null, tipsWaiting: tipQ.length + pending.length,
+      auto: !!s.save.auto, coil: Math.round(s.save.coil * 1000) / 1000, zaps: s.save.zaps, binned: s.save.binned, binStreak: s.bin.streak, held: !!grab,
+      desk: { mode: desk.mode, dealer: has('auto') ? [Math.round(desk.dealer.x), Math.round(desk.dealer.y)] : null, bin: has('bin') ? [Math.round(desk.bin.x), Math.round(desk.bin.y), Math.round(desk.bin.r)] : null, coil: has('coil') ? [Math.round(desk.coil.x), Math.round(desk.coil.y)] : null },
       card: c ? { tier: c.tier.id, state: c.state, opened: c.board.openCount, cells: c.data.cells.length, serial: c.data.serial, charged: c.data.charged } : null,
       cardRect: { x: Math.round(rest.cx - rest.hw), y: Math.round(rest.cy - rest.hh), w: Math.round(rest.hw * 2), h: Math.round(rest.hh * 2) },
       renderer: renderer?.kind ?? 'none',
@@ -1415,12 +1691,14 @@ window.__omGame = {
         return true;
       }
       case 'skip': return game.skip();
+      case 'zap': return fireCoil();
+      case 'toss': return !grab && tossToBin(a.hit !== false, a.clean === true);      // 不经过手势，直接送进（或送偏）回炉口
       case 'upgrade': return buyUpgrade(String(a.kind));
       case 'toggle': return game.toggle(String(a.key));
       case 'buyGoal': return buyGoalNow();
       case 'resume': return game.resume();
       case 'restart': return game.reset();
-      case 'unlockAll': game.unlockAll(); clearTips(); applyUnlocks(true); return true;      // 试玩脚本用：跳过逐步解锁
+      case 'unlockAll': { game.unlockAll(); const c = game.state.card; if (c) c.canToss = c.index >= 0; clearTips(); applyUnlocks(true); layout(); return true; }      // 试玩脚本用：跳过逐步解锁（桌上这张卡也算能甩）
       default: return false;
     }
   },
