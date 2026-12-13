@@ -338,6 +338,34 @@ export function createAudio() {
       tone(190, t, 0.3, 'sine', 0.5, sfx, 0.003, 40);
       hiss(t, 0.28, 7000, 900, 0.2, 0.7);
     },
+    // 寻呼机来消息：两声短促的方波「哔哔」
+    pager() {
+      if (!ready()) return;
+      const t = ctx.currentTime;
+      for (const at of [0, 0.13]) tone(2730, t + at, 0.075, 'square', 0.045, sfx, 0.002);
+    },
+    // 电鳗放电：一声往上蹿的电流，后面一串亮晶晶的小音
+    eelZap() {
+      if (!ready()) return;
+      const t = ctx.currentTime;
+      saw(160, t, 0.22, 0.07, 3200, sfx, 0.004, 1200);
+      hiss(t, 0.18, 4000, 9000, 0.07, 0.8);
+      [0, 2, 4, 7].forEach((k, i) => tone(penta(1046.5, k), t + 0.08 + i * 0.05, 0.14, 'triangle', 0.08));
+    },
+    // 敲玻璃，它在歇着：咚的一声闷响
+    eelBonk() {
+      if (!ready()) return;
+      const t = ctx.currentTime;
+      tone(520, t, 0.08, 'sine', 0.16, sfx, 0.002, 300);
+      tone(1560, t, 0.03, 'triangle', 0.04);
+    },
+    // 小电生气了：一声往下拐的噗噜
+    eelMad() {
+      if (!ready()) return;
+      const t = ctx.currentTime;
+      saw(300, t, 0.3, 0.08, 1400, sfx, 0.004, 90);
+      tone(180, t + 0.05, 0.25, 'square', 0.04, sfx, 0.004, 70);
+    },
     // 发卡机的开关：咔哒两声，开是往上的，关是往下的
     flip(on) {
       if (!ready()) return;

@@ -26,6 +26,7 @@
 <link rel="modulepreload" href="./src/main.js">
 <link rel="modulepreload" href="./src/rules.js">
 <link rel="modulepreload" href="./src/selftest.js">
+<link rel="modulepreload" href="./src/story.js">
 </head>
 <body>
 <canvas id="game" aria-label="刮卡桌面"></canvas>
@@ -39,6 +40,17 @@
     <div class="res" id="res-spark" title="火花：刮的时候擦出来的，用来升级刮片">
       <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 1.6l2.3 7.2 7.3 3.2-7.3 3.2L12 22.4l-2.3-7.2L2.4 12l7.3-3.2z"/></svg>
       <b id="spark">0</b><span class="res-label">火花</span>
+    </div>
+    <div id="pager" hidden>
+      <button id="pg-btn" type="button" aria-label="寻呼机：看消息" title="寻呼机：灯一闪就是有新消息">
+        <i class="led"></i>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="6.5" width="17" height="12" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/><path fill="currentColor" d="M7 9.6h10v3.1H7z"/><circle cx="8.4" cy="15.5" r="1.1" fill="currentColor"/><circle cx="11.6" cy="15.5" r="1.1" fill="currentColor"/><path d="M16.5 6.5V3.6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        <em id="pg-n"></em>
+      </button>
+      <div id="pg-lcd" aria-live="polite">
+        <b id="pg-from"></b><span class="scroll"><span id="pg-text"></span></span>
+        <span id="pg-re" hidden><button type="button"></button><button type="button"></button></span>
+      </div>
     </div>
     <button id="goal" type="button" title="终局卡：攒够电买下它，整张刮开就通关">
       <span class="goal-name">总闸</span>
@@ -56,6 +68,13 @@
   <aside id="rack" class="rail" aria-label="卡架">
     <h2><span>卡架</span><em>CARDS</em></h2>
     <div id="tiers"></div>
+  </aside>
+
+  <aside id="street" hidden aria-label="霓虹街">
+    <h2><span>霓虹街</span><em>NEON ST.</em></h2>
+    <div id="blocks"></div>
+    <button id="ticker" type="button" aria-label="霓虹街快讯：点一下换一条"><b>快讯</b><span class="tk"><span id="tk-text"></span></span></button>
+    <p id="street-say" hidden></p>
   </aside>
 
   <main id="stage">
@@ -76,6 +95,20 @@
     </div>
     <button id="coil" class="prop" type="button" hidden aria-label="放电线圈" title="放电线圈：亲手刮卡给它充电，充满了点一下">
       <i class="ring"></i><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M13.8 1.5 4.6 13.3h5.2l-1.7 9.2 9.3-11.9h-5.3z"/></svg><kbd>Z</kbd>
+    </button>
+    <button id="eel" class="prop" type="button" hidden aria-label="电鳗缸" title="电鳗缸：敲敲玻璃，小电会放一道电给你火花">
+      <svg viewBox="0 0 78 60" aria-hidden="true">
+        <defs><linearGradient id="eel-water" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0c2a3a"/><stop offset="1" stop-color="#050f18"/></linearGradient></defs>
+        <rect x="0" y="7" width="78" height="53" fill="url(#eel-water)"/>
+        <path class="surface" d="M0 7 Q9.75 5 19.5 7 T39 7 T58.5 7 T78 7"/>
+        <path class="weed" d="M13 60 Q9 51 14 43 Q18 36 13 28"/>
+        <path class="weed b" d="M65 60 Q69 52 64 45 Q60 39 65 33"/>
+        <g class="bub"><circle cx="24" cy="52" r="1.4"/><circle cx="56" cy="47" r="1.1"/><circle cx="40" cy="56" r="1"/></g>
+        <path id="eel-fin" d="M50 31L16 31"/>
+        <path id="eel-body" d="M52 34L18 34"/>
+        <ellipse id="eel-eye" cx="51" cy="33" rx="1.3" ry="1.3"/>
+      </svg>
+      <b id="eel-say"></b><i id="eel-cd"></i><kbd>E</kbd>
     </button>
     <div id="fling" hidden aria-hidden="true"><i></i><span>按住卡，往回炉口一甩</span></div>
     <div id="tips" aria-live="polite"></div>
@@ -101,7 +134,7 @@
     <p class="kicker">NEON SCRATCH CLUB</p>
     <h1 class="logo" data-text="刮出火花">刮出火花</h1>
     <p class="tagline"><span>霓虹刮刮卡</span></p>
-    <p id="title-sub">刮开涂层攒电，买更大的卡，最后拉下「总闸」，全场通电。</p>
+    <p id="title-sub">霓虹街停电第七天，只剩街角这家刮卡铺还亮着。老板阿蔓把电都封进了刮刮卡，店交给你，自己去了变电站。刮开涂层攒电，把街坊的灯一盏盏接回来，最后买下「总闸」。</p>
     <button id="start" class="big" type="button" disabled>正在准备…</button>
     <p class="how">按住拖动来刮 · 空格键刮开下一格</p>
     <p id="boot-hint">一直停在这里？可能是网络慢，等一会儿或刷新页面；还不行就换新版的 Chrome、Edge 或 Safari。</p>
@@ -112,6 +145,7 @@
   <div class="panel hero">
     <p class="kicker">ALL LIGHTS ON</p>
     <h2 class="logo small" data-text="全场通电">全场通电</h2>
+    <p class="win-line">整条霓虹街都亮了。灰盒电力的车开走了。</p>
     <p id="win-stats"></p>
     <div class="row">
       <button id="resume" class="big" type="button">继续刮</button>

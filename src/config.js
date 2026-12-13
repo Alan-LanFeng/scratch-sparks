@@ -60,6 +60,16 @@ export const config = {
   coilMotor: 0.35,
   coilShare: 0.45,
   coilMin: 2,
+
+  // 电鳗缸：敲一下玻璃，小电放一道电，给桌上这张卡整张火花的 eelShare（至少 eelMin）；放完歇 eelRest 秒才能再放。
+  // 歇着的时候 eelMadWin 秒里连敲 eelMadTaps 下，它生气 eelMadTime 秒，这期间敲了也不给。eelSleep 秒没人亲手刮卡，它就睡着（只是画面）
+  eelShare: 0.6,
+  eelMin: 2,
+  eelRest: 18,
+  eelMadTaps: 3,
+  eelMadWin: 2.5,
+  eelMadTime: 8,
+  eelSleep: 25,
 };
 
 // 特效强度。想更克制就把数调小；设置里的「减弱闪光和震动」会再整体打折。
@@ -125,15 +135,18 @@ export const upgrades = {
 };
 
 // 逐步解锁。开局桌上只有一张卡和「电」的读数，别的东西一样一样地放出来，每放出一样，卡片下面弹一张提示卡。
-// when 里的条件要全部满足：cards 刮完了多少张，spark 手里的火花，total 一共赢过多少电，has 另一项已经解锁。
+// when 里的条件要全部满足：cards 刮完了多少张，spark 手里的火花，total 一共赢过多少电，top 买过的最贵的卡，has 另一项已经解锁。
 // 表的先后就是放出来的先后；两样之间至少隔 unlockGap 张卡，提示卡不会挤成一堆。
 // ups：这一项放出来哪几个升级。kind：提示卡上的小标题。text 不写就用升级自己的说明。at：提示卡指向哪儿。
 // 「高压卡」是发牌的时候放出来的：条件到了，下一张就是高压卡。新卡（卡架上一张一张多出来）不在这张表里，见 game.js 的 reach。
 // 每种卡的第一张必中、至少翻倍（config.firstMult），所以提示卡可以放心地叫人去试新卡。
 // since：这一项是哪一版才有的。有解锁记录之前的老存档补齐进度时跳过带 since 的：没人见过的新东西，得照常弹一次提示。
-// 桌上的三样东西（发卡机、回炉口、放电线圈）是让手上有事做的：甩卡、放电都要自己动手，不做也不亏。
+// 桌上的东西（发卡机、回炉口、放电线圈、电鳗缸）是让手上有事做的：甩卡、放电、敲鱼缸都要自己动手，不做也不亏。
+// free：不占解锁间隔，也不用等间隔（寻呼机：剧情从第三张卡开始讲，后面的解锁照原来的节奏走）。
+// 寻呼机、霓虹街、电鳗缸是讲剧情的三样（见 story.js）：不用它们不亏，电鳗给的火花也只是一点零头。
 export const unlocks = [
   { id: 'rack',    when: { cards: 2 },                              kind: '新功能', name: '卡架',       at: 'rack',    text: '这里换卡。贵的卡奖更大，涂层也更硬。先试试「三连」：每种卡的第一张必中，至少翻倍。' },
+  { id: 'pager',   when: { cards: 3 },   free: true, since: 4,        kind: '新功能', name: '寻呼机',     at: 'pager',   text: '老板阿蔓留下的寻呼机，街坊们会发消息来。灯一闪就是有新消息，点它看下一条；没有新消息时点它，往前翻。' },
   { id: 'shop',    when: { cards: 4, spark: 14 },   ups: ['edge'],  kind: '新功能', name: '火花和升级', at: 'shop',    text: '刮的时候会擦出火花，火花用来升级刮片。先升「刮片材质」：硬涂层也能一遍刮开。' },
   { id: 'auto',    when: { cards: 6, has: 'shop' },                 kind: '新功能', name: '发卡机',     at: 'dealer',  text: '装上了：刮完一张，它自己发下一张。点它一下可以关掉。' },
   { id: 'bin',     when: { cards: 8 },             since: 3,        kind: '新玩法', name: '回炉口',     at: 'bin',     text: '刮完的卡不用等它自己走：按住它，往「回炉口」一甩。甩进去回收一点火花，连着进还加码。' },
@@ -141,9 +154,11 @@ export const unlocks = [
   { id: 'size',    when: { cards: 12, has: 'shop' }, ups: ['size'], kind: '新升级', name: '刮片尺寸',   at: 'shop' },
   { id: 'coil',    when: { cards: 14 },            since: 3,        kind: '新玩法', name: '放电线圈',   at: 'coil',    text: '你亲手刮卡的时候它在充电。充满了点它一下：一道闪电替你劈开几格，硬卡上最好使。' },
   { id: 'luck',    when: { cards: 15, total: 40, has: 'shop' }, ups: ['luck'], kind: '新升级', name: '手气', at: 'shop', text: '用电买。所有卡更容易中奖。' },
+  { id: 'street',  when: { cards: 16, top: 2 },     since: 4,        kind: '新功能', name: '霓虹街',     at: 'street',  text: '你刮出来的电都接到了这条街上：电越多，亮的窗户越多；买到更贵的卡，就有一家店的招牌亮起来。点亮着的楼看看。' },
   { id: 'charged', when: { cards: 18 },                             kind: '新玩法', name: '高压卡',     at: 'card',    text: '桌上这张就是：必中，奖金 ×3。以后偶尔会再发一张。' },
   { id: 'motor',   when: { cards: 22, total: 150, has: 'shop' }, ups: ['motor'], kind: '新功能', name: '小马达', at: 'shop', text: '用电买。装上以后它替你自动刮，升级后更快。' },
   { id: 'goal',    when: { total: 400 },                            kind: '新目标', name: '总闸',       at: 'goal',    text: '最后一张卡。攒够 5,000,000 电买下它，整张刮开就通关。上面那道条是离它还有多远。' },
+  { id: 'eel',     when: { cards: 26 },             since: 4,        kind: '新玩法', name: '电鳗缸',     at: 'eel',     text: '阿蔓养的电鳗「小电」。敲敲玻璃，它会放一道电，给你一点火花；歇一会儿才能再放，敲太勤它会生气。' },
   { id: 'hover',   when: { cards: 28, has: 'auto' },                kind: '新功能', name: '免按住',     at: 'hover',   text: '打开以后，鼠标移到卡上就刮，不用按着。' },
 ];
 export const upGate = {};                 // 每个升级归哪一项解锁管

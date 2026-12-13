@@ -1,13 +1,17 @@
-// 刮出火花 · 游戏核心：资源、买卡、刮开、结算、连击和过载、高压卡、小马达、回炉口、放电线圈、逐步解锁、通关。
+// 刮出火花 · 游戏核心：资源、买卡、刮开、结算、连击和过载、高压卡、小马达、回炉口、放电线圈、电鳗缸、逐步解锁、剧情消息、通关。
 // 不碰 DOM。画面和声音由 main.js 读取这里发出的事件来表现。
 import { config, tiers, goal, upgrades, unlocks, upGate, unlockGap } from './config.js';
 import { makeRng, generateCard, createBoard, stampBoard, upgradeCost, scratchStrength, scratchRadius, comboMult, winSize } from './rules.js';
+import { beats, sides, storyGap } from './story.js';
 
 export const SAVE_VERSION = 2;
 const TOGGLES = ['motorOn', 'auto', 'hover', 'muted', 'calm'];
 const UNLOCK = Object.fromEntries(unlocks.map(u => [u.id, u]));
 const HINTS = ['scratch', 'rack', 'edge', 'bin', 'coil', 'dealer'];      // 界面上只说一次的那几句引导，说过了记在存档里
 const OLD_HINTS = ['scratch', 'rack', 'edge'];      // 有解锁记录之前就有的那三句：老存档读进来算说过了
+const BEAT = Object.assign(Object.create(null), Object.fromEntries([...beats, ...sides].map(b => [b.id, b])));      // 没有原型：坏存档里的 'constructor' 查不到东西
+const MAIN_AT = Object.assign(Object.create(null), Object.fromEntries(beats.map((b, i) => [b.id, i])));      // 主线第几条
+const FLAGS = ['over', 'big', 'pity', 'bin8', 'goal', 'mad'];      // 剧情用的一次性的事（见 story.js 开头）
 
 export function defaultSave() {
   return {
@@ -26,6 +30,15 @@ export function defaultSave() {
     unAt: 0,                      // 上一样是刮完第几张卡时放出来的
     reach: 0,                     // 买得起过的最贵的卡：卡架上摆到它后面一张为止
     hints: {},
+    msgs: [],                     // 寻呼机收到过的消息（story.js 里的 id，按收到的先后）
+    read: 0,                      // 前几条看过了
+    beat: 0,                      // 主线发到第几条
+    msgT: 0,                      // 上一条是什么时候收到的（游戏时间，秒）
+    re: {},                       // 回过的消息：id → 选了第几个回答
+    flags: {},                    // 剧情用的一次性的事：第一次过载、第一次爆表……
+    wonAt: -1,                    // 通关时刮了几张（-1：还没通关）
+    eelGifts: 0,                  // 电鳗放过几次电
+    eelCd: 0, eelMad: 0,          // 电鳗还要歇几秒、还要气几秒（记进存档：刷新页面不会白拿一次）
   };
 }
 
@@ -65,6 +78,22 @@ export function normalizeSave(raw) {
   } else if (d.cards > 0 || d.totalPower > 0 || d.top > 0 || Object.values(d.lv).some(v => v > 0)) {
     d.un = null;                  // 有解锁记录之前的老存档：读进来时按进度补齐（见 createGame）
   }
+  d.wonAt = Math.floor(num(raw.wonAt, -1, -1, d.cards));
+  if (d.won && d.wonAt < 0) d.wonAt = d.cards;
+  d.eelGifts = Math.floor(num(raw.eelGifts, 0));
+  d.eelCd = num(raw.eelCd, 0, 0, config.eelRest);
+  d.eelMad = num(raw.eelMad, 0, 0, config.eelMadTime);
+  for (const k of FLAGS) if (raw.flags?.[k] === 1) d.flags[k] = 1;
+  if (Array.isArray(raw.msgs)) {
+    const seen = new Set();
+    for (const id of raw.msgs) if (typeof id === 'string' && BEAT[id] && !seen.has(id)) { seen.add(id); d.msgs.push(id); }
+    d.read = Math.floor(num(raw.read, 0, 0, d.msgs.length));
+    d.beat = Math.max(Math.floor(num(raw.beat, 0, 0, beats.length)), ...d.msgs.map(id => (MAIN_AT[id] ?? -1) + 1));
+    d.msgT = num(raw.msgT, 0, 0, d.time);
+    for (const id of seen) if (BEAT[id].re && (raw.re?.[id] === 0 || raw.re?.[id] === 1)) d.re[id] = raw.re[id];
+  } else if (d.cards > 0) {
+    d.msgs = null;                // 有剧情之前的老存档：读进来时把已经过去的剧情补进记录（见 createGame）
+  }
   return d;
 }
 
@@ -80,9 +109,12 @@ export function createGame({ seed = 1, save = null } = {}) {
     motor: { x: config.cardW / 2, y: config.cardH / 2, ang: 0, cell: -1 },
     sparkCarry: 0,
     goalQueued: false,
+    eel: { cd: 0, mad: 0, taps: [] },      // 电鳗：还要歇几秒、还要气几秒、歇着的时候最近几下敲在什么时候（前两个同步在存档里）
+    storyT: 0,
     events: [],
     tick: 0,
   };
+  s.eel.cd = s.save.eelCd; s.eel.mad = s.save.eelMad;
   let rigged = null;              // 自测和演示用：指定下一张卡 { charged, win, mult }
   const emit = e => { s.events.push(e); };
   const canAfford = i => s.save.power >= tiers[i].cost;
@@ -93,25 +125,28 @@ export function createGame({ seed = 1, save = null } = {}) {
   const pickAffordable = i => (tierOpen(i) && canAfford(i) ? i : 0); // 买不起就退回免费的试电
 
   // ---------- 逐步解锁 ----------
-  const met = w => (w.cards == null || s.save.cards >= w.cards) && (w.spark == null || s.save.spark >= w.spark) && (w.total == null || s.save.totalPower >= w.total) && (!w.has || has(w.has));
+  const met = w => (w.cards == null || s.save.cards >= w.cards) && (w.spark == null || s.save.spark >= w.spark) && (w.total == null || s.save.totalPower >= w.total) && (w.top == null || s.save.top >= w.top) && (!w.has || has(w.has));
+  const flag = k => { s.save.flags[k] = 1; };
   function grant(id, quiet = false) {
     if (!UNLOCK[id] || has(id)) return false;
     s.save.un[id] = 1;
     if (!quiet) {
-      s.save.unAt = s.save.cards;
+      if (!UNLOCK[id].free) s.save.unAt = s.save.cards;      // 不占间隔的（寻呼机）不算
       if (id === 'bin') s.save.binAt = s.save.cards;
       if (id === 'auto') s.save.hints.dealer = 1;      // 照常放出来的发卡机，不用再说「搬到桌面上了」（那句只说给上一版的存档听）
       emit({ type: 'feature', id });
     }
     return true;
   }
-  const gapOk = () => s.save.cards - s.save.unAt >= unlockGap || Object.keys(s.save.un).length === 0;
+  const gapOk = () => s.save.cards - s.save.unAt >= unlockGap || !unlocks.some(u => !u.free && has(u.id));
   // 一次只放一样，按表的先后；离上一样不到 unlockGap 张卡就先等着。「高压卡」不在这里放，发牌时放（见 deal）。
   function checkUnlocks(quiet = false) {
     let any = false;
     for (const u of unlocks) {
-      if (has(u.id) || u.id === 'charged' || !met(u.when)) continue;
+      if (has(u.id) || !met(u.when)) continue;
+      if (u.id === 'charged') { if (quiet) continue; break; }      // 高压卡在发牌时放（那一张就是高压卡）：条件到了先占住这个位置，表里排在后面的等它
       if (quiet) { if (!u.since) any = grant(u.id, true) || any; continue; }      // 带 since 的是后来才有的东西：不悄悄补，留着照常提示
+      if (u.free) { grant(u.id); any = true; continue; }      // 不占间隔：放出来，接着看下一项
       if (gapOk()) { grant(u.id); any = true; }
       break;
     }
@@ -146,6 +181,54 @@ export function createGame({ seed = 1, save = null } = {}) {
   } else {
     s.save.reach = Math.max(s.save.reach, s.save.top);
     if (!tierOpen(s.save.sel)) s.save.sel = 0;
+  }
+  if (!s.save.msgs) catchUpStory();
+
+  // ---------- 剧情：寻呼机上的消息（文字和条件在 story.js） ----------
+  // 有剧情之前的老存档：已经走过的主线和支线悄悄记进记录、算看过了，只有最近一条主线算没看（寻呼机放出来时提示卡会说一声）
+  function catchUpStory() {
+    const sv = s.save, fake = { ...sv, un: { ...sv.un, pager: 1 } }, main = [];
+    sv.msgs = [];
+    while (sv.beat < beats.length && !beats[sv.beat].post && beats[sv.beat].when(fake)) main.push(beats[sv.beat++].id);
+    const side = sides.filter(b => b.when(fake)).map(b => b.id);
+    sv.msgs = main.length ? [...main.slice(0, -1), ...side, main[main.length - 1]] : side;
+    sv.read = sv.won ? sv.msgs.length : Math.max(0, sv.msgs.length - 1);
+  }
+  function deliver(b) {
+    s.save.msgs.push(b.id);
+    s.save.msgT = s.save.time;
+    emit({ type: 'msg', id: b.id });
+  }
+  // 一次最多发一条，两条之间至少隔 storyGap 秒。主线按顺序；主线没有要发的，再看支线。
+  // 桌上的卡正在发牌、结算、离场的时候先等着：寻呼机刚放出来的那一刻它还没摆上桌，平时也不在结算的那一下抢戏
+  function checkStory() {
+    const sv = s.save, c = s.card;
+    if (!has('pager') || s.phase !== 'playing' || (c && c.state !== 'active')) return;
+    if (sv.msgs.length && sv.time - sv.msgT < storyGap) return;
+    while (sv.beat < beats.length) {
+      const b = beats[sv.beat];
+      if (sv.won && !b.post) { sv.beat++; continue; }      // 通关前没来得及发的，通关以后就不发了
+      if (!b.when(sv)) break;
+      sv.beat++;
+      deliver(b);
+      return;
+    }
+    for (const b of sides) if (!sv.msgs.includes(b.id) && b.when(sv)) { deliver(b); return; }
+  }
+  // 看完一条（寻呼机上最早那条没看的）
+  function readMsg() {
+    if (s.save.read >= s.save.msgs.length) return false;
+    s.save.read++;
+    return true;
+  }
+  // 回一条消息：k 是第几个回答。回了就算看过了
+  function reply(id, k) {
+    const sv = s.save, b = BEAT[id], i = sv.msgs.indexOf(id);
+    if (!b?.re?.[k] || i < 0 || sv.re[id] != null) return false;
+    sv.re[id] = k;
+    if (i >= sv.read) sv.read = i + 1;
+    emit({ type: 'reply', id, k });
+    return true;
   }
 
   function place(data, tier, index) {
@@ -206,6 +289,7 @@ export function createGame({ seed = 1, save = null } = {}) {
     s.save.power -= goal.cost;
     s.save.serial++;
     place(generateCard(goal, { rng, serial: s.save.serial }), goal, -1);
+    flag('goal');
   }
 
   // 买终局卡。桌上还有卡时先排队，这张刮完就上。
@@ -239,6 +323,8 @@ export function createGame({ seed = 1, save = null } = {}) {
     if (c.index < 0) { // 终局卡刮开：通关
       s.save.won = true;
       s.save.cards++;
+      s.save.wonAt = s.save.cards;
+      s.save.read = s.save.msgs.length;      // 通关前没看的消息（「够了，买下总闸」）都翻篇了：通关以后从后记看起
       s.phase = 'win';
       c.result = { win: true, payout: 0, base: 0, mult: 1, combo: s.combo.n, comboUp: false, over: false, size: 3, goal: true };
       emit({ type: 'resolve', card: c, ...c.result });
@@ -264,8 +350,10 @@ export function createGame({ seed = 1, save = null } = {}) {
       s.save.streak[c.index]++;
     }
     c.result = { win: c.data.win, payout, base: c.data.payout, mult, combo: s.combo.n, comboUp: s.combo.n > before, over, size: winSize(payout, c.tier.cost), goal: false };
+    if (c.data.win && c.result.size >= 3) flag('big');
+    if (!c.data.win && s.save.streak[c.index] >= config.pityAfter) flag('pity');
     emit({ type: 'resolve', card: c, ...c.result });
-    if (!over && s.combo.n >= config.comboMax - 1) { s.over.t = config.overloadTime; emit({ type: 'overload' }); }   // 连到第 comboMax 张：过载
+    if (!over && s.combo.n >= config.comboMax - 1) { s.over.t = config.overloadTime; flag('over'); emit({ type: 'overload' }); }   // 连到第 comboMax 张：过载
     checkReach();
     checkUnlocks();
   }
@@ -355,9 +443,33 @@ export function createGame({ seed = 1, save = null } = {}) {
       s.save.hints.bin = 1;
       spark = Math.max(1, Math.round(c.tier.spark * config.binRate * (1 + config.binStep * Math.min(config.binMax, s.bin.streak - 1)) * (clean ? config.binClean : 1)));
       s.save.spark += spark;
+      if (s.bin.streak >= config.binMax) flag('bin8');
     } else s.bin.streak = 0;
     emit({ type: 'toss', card: c, hit: !!hit, clean: !!(hit && clean), streak: s.bin.streak, spark });
     return { ok: true, hit: !!hit, spark };
+  }
+
+  // ---------- 电鳗缸 ----------
+  // 敲一下玻璃：没在歇、没生气，小电就放一道电，给这张卡整张火花的一部分。歇着的时候连着敲，它会生气。
+  function tapEel() {
+    const sv = s.save, e = s.eel;
+    if (!has('eel')) return { ok: false, why: 'locked' };
+    if (s.phase !== 'playing') return { ok: false, why: 'phase' };
+    if (e.mad > 0) { emit({ type: 'eelNo', why: 'mad' }); return { ok: false, why: 'mad' }; }
+    if (e.cd > 0) {
+      e.taps = e.taps.filter(t => sv.time - t < config.eelMadWin);
+      e.taps.push(sv.time);
+      if (e.taps.length >= config.eelMadTaps) { e.taps = []; e.mad = sv.eelMad = config.eelMadTime; flag('mad'); emit({ type: 'eelMad' }); return { ok: false, why: 'mad' }; }
+      emit({ type: 'eelNo', why: 'rest' });
+      return { ok: false, why: 'rest' };
+    }
+    const tier = s.card && s.card.index >= 0 ? s.card.tier : tiers[pickAffordable(sv.sel)];
+    const spark = Math.max(config.eelMin, Math.round(tier.spark * config.eelShare));
+    sv.spark += spark;
+    sv.eelGifts++;
+    e.cd = sv.eelCd = config.eelRest; e.taps = [];
+    emit({ type: 'eelZap', spark });
+    return { ok: true, spark };
   }
 
   function motorStep(dt) {
@@ -400,6 +512,12 @@ export function createGame({ seed = 1, save = null } = {}) {
         s.combo.t -= dt;
         if (s.combo.t <= 0) { s.combo.t = 0; if (s.combo.n > 0) { const was = s.combo.n; s.combo.n = 0; emit({ type: 'comboEnd', was }); } }
       }
+      const e = s.eel;
+      if (e.mad > 0) e.mad = Math.max(0, e.mad - dt);
+      if (e.cd > 0) { e.cd = Math.max(0, e.cd - dt); if (e.cd === 0) emit({ type: 'eelReady' }); }
+      s.save.eelCd = e.cd; s.save.eelMad = e.mad;
+      s.storyT += dt;
+      if (s.storyT >= 0.25) { s.storyT = 0; checkStory(); }
     }
     const c = s.card;
     if (!c) return;
@@ -477,6 +595,8 @@ export function createGame({ seed = 1, save = null } = {}) {
     s.combo = { n: 0, t: 0 };
     s.over = { t: 0 };
     s.bin = { streak: 0 };
+    s.eel = { cd: 0, mad: 0, taps: [] };
+    s.storyT = 0;
     s.sparkCarry = 0;
     s.goalQueued = false;
     s.phase = 'playing';
@@ -495,5 +615,5 @@ export function createGame({ seed = 1, save = null } = {}) {
   // 指定下一张卡的结果（只给自测和演示用，界面上没有入口）。
   function rig(next) { rigged = next && typeof next === 'object' ? next : null; }
 
-  return { state: s, start, select, buy, buyGoal, scratch, scratchCell, zap, hold, toss, tick, skip, upgrade, toggle, resume, reset, drain, canAfford, rig, has, tierOpen, upOpen, unlockAll, noteHint };
+  return { state: s, start, select, buy, buyGoal, scratch, scratchCell, zap, hold, toss, tapEel, readMsg, reply, tick, skip, upgrade, toggle, resume, reset, drain, canAfford, rig, has, tierOpen, upOpen, unlockAll, noteHint };
 }

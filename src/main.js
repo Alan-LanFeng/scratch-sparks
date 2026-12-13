@@ -1,8 +1,10 @@
 // 刮出火花 · 主程序：把游戏核心、渲染、声音和界面接在一起。
 // 打击感（震屏、顿帧、闪光、冲击波、电弧、飞字、火花）也都在这个文件里，强度在 config.js 的 juice。
-// 桌上的三样东西（发卡机、回炉口、放电线圈）是 DOM 元素，摆位在 layout()，抓卡甩卡在「指针」那一段。
+// 桌上的东西（发卡机、回炉口、放电线圈、电鳗缸）是 DOM 元素，摆位在 layout()，抓卡甩卡在「指针」那一段。
+// 剧情的三样（寻呼机、霓虹街、电鳗缸）在「剧情和小组件」那一段，文字在 story.js。
 // 数值在 config.js，规则在 rules.js / game.js，画面在 gpu.js（WebGPU）和 fallback.js（Canvas 2D）。
 import { config, juice, tiers, goal, upgrades, edgeNames, foils, unlocks } from './config.js';
+import { people, beats, sides, street as STREET, news as NEWS, streetDark, vanLines } from './story.js';
 import { createGame } from './game.js';
 import { fmt, winChance, upgradeCost, scratchRadius, scratchStrength, comboMult, LINES } from './rules.js';
 import { drawFace, iconDataUrl, BADGE } from './faces.js';
@@ -25,8 +27,10 @@ const newSeed = () => ((Date.now() & 0x7fffffff) ^ Math.floor(Math.random() * 0x
 const hexRgb = hex => { const n = parseInt(hex.slice(1), 16); return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255]; };
 const ACID = [0.914, 1, 0.227], CYAN = [0.18, 0.9, 1], PINK = [1, 0.247, 0.643], WHITE = [1, 1, 1];
 const UN = Object.fromEntries(unlocks.map(u => [u.id, u]));
+const BEAT = Object.assign(Object.create(null), Object.fromEntries([...beats, ...sides].map(b => [b.id, b])));
 const TIP_COL = { 新功能: '#e9ff3a', 新玩法: '#ff3fa4', 新升级: '#2ee6ff', 新卡: '#e9ff3a', 新目标: '#ffffff', 小建议: '#b9a8ff' };
-const NARROW = window.matchMedia('(max-width: 900px), (max-height: 520px)');      // 和样式表里手机那一段的条件一样：卡架和升级收在下面两个按钮里
+const NARROW = window.matchMedia('(max-width: 900px), (max-height: 520px)');
+const BUBBLE = window.matchMedia('(max-width: 900px) and (min-height: 521px)');      // 竖着拿的窄屏：寻呼机的消息在顶栏下面弹气泡（和样式表一致）      // 和样式表里手机那一段的条件一样：卡架和升级收在下面两个按钮里
 const CAN_HOVER = window.matchMedia?.('(hover: hover)').matches ?? true;
 const RAINBOW = [PINK, [1, 0.88, 0.29], [0.72, 1, 0.24], CYAN, [0.61, 0.48, 1]];
 
@@ -67,9 +71,9 @@ let wasOpen = { rack: false, shop: false };
 let sparkBudget = 4, lastSparkPulse = 0;
 let toastTimer = 0, saveTimer = 0;
 let renderWhy = '';
-// 桌上的三样东西。desk：它们摆在哪儿（CSS 像素，圆心）；grab：手里抓着的卡；drag：卡被拖离原位多少；toss：甩出去的那一下
-const dealerEl = $('dealer'), binEl = $('bin'), coilEl = $('coil');
-const desk = { mode: 'row', ds: 60, dealer: { x: 0, y: 0 }, bin: { x: 0, y: 0, r: 30 }, coil: { x: 0, y: 0 } };
+// 桌上的东西。desk：它们摆在哪儿（CSS 像素，圆心）；grab：手里抓着的卡；drag：卡被拖离原位多少；toss：甩出去的那一下
+const dealerEl = $('dealer'), binEl = $('bin'), coilEl = $('coil'), eelEl = $('eel'), pagerEl = $('pager'), streetEl = $('street');
+const desk = { mode: 'row', ds: 60, dealer: { x: 0, y: 0 }, bin: { x: 0, y: 0, r: 30 }, coil: { x: 0, y: 0 }, eel: { x: 0, y: 0 } };
 const drag = { x: 0, y: 0, rot: 0, lift: 0 };
 let grab = null, toss = null, tossFx = null, coilNudged = false;
 
@@ -211,7 +215,10 @@ async function writeSave(value) {
 }
 function snapshot() {
   const s = game.state, v = JSON.parse(JSON.stringify(s.save)), c = s.card;
-  if (c && (c.state === 'enter' || c.state === 'active')) v.power += c.tier.cost;   // 没刮完的卡，下次打开时退钱
+  if (c && (c.state === 'enter' || c.state === 'active')) {      // 没刮完的卡，下次打开时退钱
+    v.power += c.tier.cost;
+    if (c.tier === goal) delete v.flags.goal;      // 退掉的是总闸：「总闸上桌了」也撤掉
+  }
   return v;
 }
 function saveNow() {
@@ -228,6 +235,7 @@ function glowTarget() {
 function markSeen() {
   const sv = game.state.save;
   goalSeen = sv.power >= goal.cost || sv.won;
+  resetWidgets();
   clearTips();
   applyUnlocks(true);
   layout();      // 卡架出没出来，桌面的宽度不一样
@@ -352,12 +360,13 @@ function layout() {
   combo.style.top = Math.round(rest.cy - rest.hh + 14) + 'px';
   dock.style.top = Math.round(rest.cy + rest.hh + 16 - s.top) + 'px';   // 提示紧跟在卡下面
   appEl.classList.toggle('tight', s.bottom - (rest.cy + rest.hh + 16 + 30) < 96);      // 卡片下面地方小：提示卡收紧一点
+  pg.key = ''; tk.until = 0;      // 宽度变了：寻呼机和走字屏重新量一下要不要滚
 }
 
-// 桌上的三样东西按放出来的先后从左往右排：发卡机、回炉口、放电线圈。
+// 桌上的东西按放出来的先后从左往右排：发卡机、回炉口、放电线圈、电鳗缸。
 // 平时排在卡片上方靠左；上面没地方（横着拿的手机，卡片是按高度定的）就竖着排到卡片右边；两边都没地方，卡片往下让出一行。
 function placeDesk(s, short, makeRoom) {
-  if (!(has('auto') || has('bin') || has('coil'))) return;
+  if (!(has('auto') || has('bin') || has('coil') || has('eel'))) return;
   const ds = short ? 46 : view.w < 700 ? 50 : 60, dw = Math.round(ds * 1.3), gap = 8;
   const top = () => rest.cy - rest.hh - s.top, side = s.right - (rest.cx + rest.hw);
   let mode = top() >= ds + 14 ? 'row' : side >= dw + 40 ? 'col' : '';
@@ -365,20 +374,22 @@ function placeDesk(s, short, makeRoom) {
   // 排在上面时，再往上还得留一行给顶上那句一闪而过的提示：差一点就让卡片往下挪一点
   if (mode === 'row' && top() < ds + 52) makeRoom(Math.min(36, (ds + 52 - top()) * 2));
   const put = (el, x, y) => { const l = Math.round(x) + 'px', t = Math.round(y) + 'px'; if (el._l !== l) { el._l = l; el.style.left = l; } if (el._tp !== t) { el._tp = t; el.style.top = t; } };
-  let dx, dy, bx, by, cx, cy;      // 三样东西各自的左上角
+  let dx, dy, bx, by, cx, cy, ex, ey;      // 四样东西各自的左上角
   if (mode === 'row') {
-    dx = rest.cx - rest.hw; dy = by = cy = rest.cy - rest.hh - 10 - ds;
-    bx = dx + dw + gap; cx = bx + ds + gap;
+    dx = rest.cx - rest.hw; dy = by = cy = ey = rest.cy - rest.hh - 10 - ds;
+    bx = dx + dw + gap; cx = bx + ds + gap; ex = cx + ds + gap;
   } else {
-    dx = rest.cx + rest.hw + 34; dy = rest.cy - rest.hh + 2;
-    bx = cx = dx + (dw - ds) / 2; by = dy + ds + gap; cy = by + ds + gap;
+    dx = ex = rest.cx + rest.hw + 34; dy = rest.cy - rest.hh + 2;
+    bx = cx = dx + (dw - ds) / 2; by = dy + ds + gap; cy = by + ds + gap; ey = cy + ds + gap;
+    if (ey + ds > s.bottom - 4 && side >= 2 * dw + gap + 40) { cx = dx + dw + gap + (dw - ds) / 2; cy = dy; ex = dx + dw + gap; ey = by; }      // 还是 'col'：提示卡写「→ 卡片右边」
   }
-  put(dealerEl, dx, dy); put(binEl, bx, by); put(coilEl, cx, cy);
+  put(dealerEl, dx, dy); put(binEl, bx, by); put(coilEl, cx, cy); put(eelEl, ex, ey);
   if (desk.ds !== ds) $('stage').style.setProperty('--ds', ds + 'px');
   desk.mode = mode; desk.ds = ds;
   desk.dealer = { x: dx + dw / 2, y: dy + ds - 6 };      // 出卡口
   desk.bin = { x: bx + ds / 2, y: by + ds / 2, r: ds / 2 };
   desk.coil = { x: cx + ds / 2, y: cy + ds / 2 };
+  desk.eel = { x: ex + dw / 2, y: ey + ds / 2 };
   const fl = $('fling'), fy = rest.cy + rest.hh * 0.1, tf = `translate(${rest.cx.toFixed(1)}px,${fy.toFixed(1)}px)`;
   if (fl._tf !== tf) { fl._tf = tf; fl.style.transform = tf; fl.style.setProperty('--fx', (desk.bin.x - rest.cx).toFixed(1) + 'px'); fl.style.setProperty('--fy', (desk.bin.y - fy).toFixed(1) + 'px'); }
 }
@@ -617,14 +628,20 @@ function applyUnlocks(instant) {
   tierEls.forEach((el, i) => { showIf(el, i <= sv.reach + 1, pop); setClass(el, 'tease', i === sv.reach + 1); });      // 买得起过的都摆出来，后面再露一张当目标
   for (const kind of Object.keys(upgrades)) showIf(upEls[kind].el, game.upOpen(kind), pop);
   showIf(hoverToggle, has('hover'), pop);
-  showIf(dealerEl, has('auto'), pop); showIf(binEl, has('bin'), pop); showIf(coilEl, has('coil'), pop);
-  const keys = [has('coil') ? 'Z：线圈放电' : '', has('bin') ? 'B：甩进回炉口' : '', has('auto') ? 'A：发卡机开关' : ''].filter(Boolean).join('　');
+  showIf(dealerEl, has('auto'), pop); showIf(binEl, has('bin'), pop); showIf(coilEl, has('coil'), pop); showIf(eelEl, has('eel'), pop);
+  showIf(pagerEl, has('pager'), pop); showIf(streetEl, has('street'), pop);
+  setClass(appEl, 'has-pager', has('pager')); setClass(appEl, 'has-street', has('street'));
+  stAt = -1;
+  const keys = [has('coil') ? 'Z：线圈放电' : '', has('bin') ? 'B：甩进回炉口' : '', has('auto') ? 'A：发卡机开关' : '', has('eel') ? 'E：敲鱼缸' : ''].filter(Boolean).join('　');
   const more = $('keys-more');
   if (more._t !== keys) { more._t = keys; more.replaceChildren(...(keys ? [document.createElement('br'), keys] : [])); }
 }
-const DESK_AT = ['dealer', 'bin', 'coil'];
+const DESK_AT = ['dealer', 'bin', 'coil', 'eel'];
+const DESK_EL = { auto: dealerEl, dealer: dealerEl, bin: binEl, coil: coilEl, eel: eelEl, pager: pagerEl, street: streetEl };
 const sideText = at => {
   if (at === 'goal') return '↑ 上面';
+  if (at === 'pager') return '↑ 顶上';
+  if (at === 'street') return !NARROW.matches ? '← 卡架下面' : view.h <= 520 ? '↙ 左下角' : '↑ 上面';
   if (at === 'combo') return '↗ 卡片右上角';
   if (at === 'card') return '桌上这张';
   if (DESK_AT.includes(at)) return desk.mode === 'col' ? '→ 卡片右边' : '↖ 卡片左上方';
@@ -634,7 +651,7 @@ const sideText = at => {
 function tipTargets(t) {
   if (t.at === 'goal') return [$('goal')];
   if (t.at === 'combo' || t.at === 'card') return [];
-  if (DESK_AT.includes(t.at)) return [t.at === 'dealer' ? dealerEl : t.at === 'bin' ? binEl : coilEl];      // 桌上的东西一直看得见，不用先点开抽屉
+  if (DESK_AT.includes(t.at) || t.at === 'pager' || t.at === 'street') return [DESK_EL[t.at]];      // 桌上的东西、寻呼机、霓虹街一直看得见，不用先点开抽屉
   const rack = t.at === 'rack' || t.at === 'tier';
   const inner = t.at === 'rack' ? [tierEls[1]] : t.at === 'tier' ? [tierEls[t.index]] : t.at === 'hover' ? [hoverToggle] : (t.ups || []).map(k => upEls[k].el);
   return NARROW.matches ? [tabBtn[rack ? 'rack' : 'shop'], ...inner] : inner;      // 手机上先得点开下面的按钮
@@ -644,7 +661,7 @@ function setNew(el, on) {
   el._nw = on;
   if (on) { const b = document.createElement('i'); b.className = 'nw'; b.textContent = '新'; el.append(b); } else el.querySelector(':scope > .nw')?.remove();
 }
-const freshEl = key => { const [k, v] = key.split(':'); return k === 'tier' ? tierEls[+v] : k === 'up' ? upEls[v]?.el : k === 'dk' ? (v === 'bin' ? binEl : v === 'coil' ? coilEl : dealerEl) : hoverToggle; };
+const freshEl = key => { const [k, v] = key.split(':'); return k === 'tier' ? tierEls[+v] : k === 'up' ? upEls[v]?.el : k === 'dk' ? DESK_EL[v] : hoverToggle; };
 function markFresh(key, sec = 45) { fresh.set(key, sec); }
 function unFresh(key) { if (fresh.delete(key)) setNew(freshEl(key), false); }
 // 小建议（带 ok 的）排在最后：新东西的提示先说，它一摆出来就该有话
@@ -736,10 +753,12 @@ function flushUnlocks() {
     for (const k of u.ups || []) markFresh('up:' + k);
     if (e.id === 'rack' && game.state.save.reach >= 1) markFresh('tier:1');
     if (e.id === 'hover') markFresh('tg:hover', 30);
-    if (e.id === 'auto' || e.id === 'bin' || e.id === 'coil') markFresh('dk:' + e.id, 30);
+    if (DESK_EL[e.id]) markFresh('dk:' + e.id, 30);
     if (e.id === 'auto') game.noteHint('dealer');
     if (e.id === 'hover' && (!CAN_HOVER || NARROW.matches)) continue;      // 没有鼠标的设备用不上，不弹提示
-    pushTip({ id: u.id, kind: u.kind, name: u.name, text: u.text || upgrades[u.ups[0]].desc + '。', at: u.at, ups: u.ups });
+    // 老存档：寻呼机放出来的时候里面已经存着几条（之前的剧情补进了记录），提示卡换一句
+    const text = e.id === 'pager' && game.state.save.msgs.length > 1 ? '老板阿蔓留下的寻呼机。你不在的时候来过几条消息，都存着：灯一闪就是有新消息，点它看；没有新消息时点它，往前翻。' : u.text || upgrades[u.ups[0]].desc + '。';
+    pushTip({ id: u.id, kind: u.kind, name: u.name, text, at: u.at, ups: u.ups });
   }
   layout();
   saveSoon();
@@ -806,6 +825,7 @@ function onResolve(e) {
         edgeArcs(5, pick(RAINBOW));
       }
       if (c.data.charged) { const p = toCss(config.cardW - 100, 36); floatText(`高压 ×${c.data.boost}`, p[0], p[1], 'mult'); edgeArcs(3, ACID); audio.zap(0.7); }
+      eelCheers(size);
       sdkCall(sdk => sdk?.device?.vibrate?.(size === 3 ? 'medium' : 'light'));
     });
     setStatus(e.over ? `过载 ×${config.overloadMult}：中了 ${fmt(payout)} 电` : e.combo > 0 ? `中了 ${fmt(payout)} 电（连击 +${Math.round((e.mult - 1) * 100)}%）` : `中了 ${fmt(payout)} 电`);
@@ -813,6 +833,7 @@ function onResolve(e) {
     fx.dimTo = 1;
     audio.lose();
     addTrauma(0.05);
+    eel.sad = 1.2;
     const left = config.pityAfter - s.save.streak[c.index];
     setStatus(left <= 0 ? `没中。下一张「${c.tier.name}」必中` : `没中。再有 ${left} 张不中，下一张必中`);
   }
@@ -943,6 +964,7 @@ function handle(e) {
       break;
     case 'stamps':
       if (!s.save.hints.scratch && e.src !== 'motor') { game.noteHint('scratch'); if (s.card) setStatus(s.card.tier.hint); }
+      if (e.src !== 'motor') eelSees();
       if (e.src === 'key' || e.src === 'zap') for (const st of e.list) st.heat = e.src === 'zap' ? 0.55 : 0.3;   // 按键、放电整格刮开：余热调暗，免得一整格发白
       renderer.stamp(e.list);
       lastScratch = { x: e.x, y: e.y };
@@ -971,6 +993,18 @@ function handle(e) {
       saveSoon();
       break;
     case 'zap': onZap(e); break;
+    case 'msg': onMsg(e); break;
+    case 'reply': onReply(e); break;
+    case 'eelZap': onEelZap(e); break;
+    case 'eelNo':
+      replay(eelEl, 'flinch'); audio.eelBonk();
+      floatText(e.why === 'mad' ? '哼' : '还在充电', desk.eel.x, desk.eel.y - desk.ds / 2 - 2, 'bad');
+      break;
+    case 'eelMad':
+      replay(eelEl, 'flinch'); audio.eelMad();
+      floatText('小电生气了', desk.eel.x, desk.eel.y - desk.ds / 2 - 2, 'bad');
+      saveSoon();
+      break;
     case 'coilReady':
       if (s.card && s.card.index < 0) break;      // 总闸在桌上：用不上，不吆喝
       audio.coilReady();
@@ -1033,6 +1067,7 @@ function handle(e) {
       jz.waves = []; jz.arcs = []; jz.stop = 0;
       cardFx = null; popRoll = null;
       grab = null; toss = null; tossFx = null; coilNudged = false; drag.x = drag.y = drag.rot = drag.lift = 0;
+      resetWidgets();
       setClass(binEl, 'armed', false); setText($('bin-n'), '');
       inFlight = { power: 0, spark: 0 };
       shown.power = s.save.power; shown.spark = 0;
@@ -1308,6 +1343,11 @@ function bindUi() {
   $('primary').addEventListener('click', () => { audio.unlock(); primaryAction(); $('primary').blur(); });
   dealerEl.addEventListener('click', () => { audio.unlock(); if (game.state.phase === 'playing') game.toggle('auto'); dealerEl.blur(); });
   coilEl.addEventListener('click', () => { audio.unlock(); fireCoil(); coilEl.blur(); });
+  eelEl.addEventListener('click', () => { tapEel(); eelEl.blur(); });
+  $('pg-btn').addEventListener('click', () => { pagerTap(); $('pg-btn').blur(); });
+  pgLcd.addEventListener('click', () => pagerTap());
+  [...pgRe.children].forEach((b, k) => b.addEventListener('click', ev => { ev.stopPropagation(); pagerReply(k); b.blur(); }));
+  $('ticker').addEventListener('click', () => { audio.unlock(); audio.tick(2); nextNews(); $('ticker').blur(); });
   $('resume').addEventListener('click', () => { audio.unlock(); game.resume(); });
   confirmTwice($('restart'), () => game.reset());
   confirmTwice($('reset'), () => game.reset());
@@ -1339,6 +1379,7 @@ function bindUi() {
     else if (e.code === 'KeyZ') { audio.unlock(); fireCoil(); }
     else if (e.code === 'KeyB') { audio.unlock(); if (!grab) tossToBin(); }
     else if (e.code === 'KeyA') { audio.unlock(); if (has('auto') && s.phase === 'playing') game.toggle('auto'); }
+    else if (e.code === 'KeyE') tapEel();
     else if (e.code === 'Escape') { $('settings').hidden = true; closeSheets(); }
   });
   window.addEventListener('resize', layout);
@@ -1605,6 +1646,7 @@ function loop(now) {
   par.x += (px - par.x) * (1 - Math.exp(-rdt * 4));
   par.y += (py - par.y) * (1 - Math.exp(-rdt * 4));
   updateHud(dt);
+  updateStreet(); updatePager(rdt); updateEel(rdt);
   if (!s.card) flushUnlocks();      // 桌上没卡：新东西不用再等
   updateTips(rdt); updateMark(); updateFling();
 
@@ -1641,6 +1683,300 @@ function loop(now) {
   }
 }
 
+// ---------- 剧情和小组件：寻呼机、霓虹街、电鳗缸（文字在 story.js） ----------
+// 一行放不下的字（寻呼机的屏、走字屏）：先停一下让人看开头，再滚到结尾。返回滚一遍要几秒（放得下返回 0）
+function runMarquee(el, box, speed = 42) {
+  el.classList.remove('run');
+  if (BUBBLE.matches && el === pgText) return 0;      // 竖着拿的手机：消息在气泡里折行，不用滚
+  const over = el.scrollWidth - box.clientWidth;
+  if (over <= 2) return 0;
+  const dur = over / (reduced ? speed * 0.6 : speed) / 0.72;      // 滚的那段占一遍的 72%，前后各停 14%
+  el.style.setProperty('--to', -(over + 4) + 'px');
+  el.style.setProperty('--dur', dur.toFixed(2) + 's');
+  void el.offsetWidth;
+  el.classList.add('run');
+  return dur;
+}
+
+// 寻呼机：屏上是最早那条没看的消息；回了话，先显示一来一回；没有新消息时点它往前翻；都没有时显示霓虹街亮了几盏灯
+const pgLcd = $('pg-lcd'), pgFrom = $('pg-from'), pgText = $('pg-text'), pgN = $('pg-n'), pgRe = $('pg-re'), pgScroll = pgLcd.querySelector('.scroll');
+const pg = { key: '', view: null, shownAt: 0, live: 0, arrived: -99, wake: -99, hist: -1, histAt: 0, say: [], sayUntil: 0 };
+const who = by => people[by] || people.aman;
+function msgText(id) {      // 往前翻的时候，回过的消息后面带上那一来一回
+  const b = BEAT[id], k = game.state.save.re[id];
+  return k == null ? b.text : `${b.text}（你：${b.re[k][0]}　${who(b.by).name}：${b.re[k][1]}）`;
+}
+function pagerView() {
+  const sv = game.state.save;
+  if (pg.say.length) return { mode: 'say', by: pg.say[0].by, text: pg.say[0].text };
+  if (sv.read < sv.msgs.length) { const id = sv.msgs[sv.read], b = BEAT[id]; return { mode: 'new', id, by: b.by, text: b.text, re: b.re && sv.re[id] == null ? b.re : null }; }
+  if (pg.hist >= 0 && pg.hist < sv.msgs.length) { const id = sv.msgs[pg.hist], b = BEAT[id]; return { mode: 'hist', id, by: b.by, text: msgText(id), idx: pg.hist, re: b.re && sv.re[id] == null ? b.re : null }; }      // 往前翻到没回过的：回复按钮还在
+  return { mode: 'idle', by: null, text: sv.won ? '全线通电' : `已亮 ${stLit.lit}/${stLit.all} 盏灯` };
+}
+function updatePager(dt) {
+  if (!has('pager') || pagerEl.hidden) return;
+  const sv = game.state.save;
+  if (game.state.phase === 'playing' && !hostPaused && $('settings').hidden) pg.live += dt;
+  if (pg.say.length && clock >= pg.sayUntil) { pg.say.shift(); if (pg.say.length) pg.sayUntil = clock + pg.say[0].secs; }
+  if (pg.hist >= 0 && clock - pg.histAt > 10) pg.hist = -1;
+  let v = pagerView();
+  // 后面还有没看的：这一条在屏上待够了就自己翻过去（最新那条留着，等人来点）
+  if (v.mode === 'new' && sv.msgs.length - sv.read >= 2 && pg.view?.id === v.id && pg.live - pg.shownAt > 16) { game.readMsg(); v = pagerView(); }
+  const key = v.mode + '|' + (v.id || '') + '|' + v.text + '|' + (v.re ? 1 : 0);
+  if (key !== pg.key) {
+    if (v.id !== pg.view?.id || v.mode !== pg.view?.mode) pg.shownAt = pg.live;
+    pg.key = key; pg.view = v;
+    const p = v.by ? who(v.by) : null;
+    pgFrom.textContent = p ? p.name : '霓虹街';
+    pgLcd.style.setProperty('--c', p ? p.col : '#b8ff3c');
+    pgText.textContent = v.text;
+    setHidden(pgRe, !v.re);
+    if (v.re) v.re.forEach((r, i) => { pgRe.children[i].textContent = r[0]; });
+    runMarquee(pgText, pgScroll);
+  }
+  const unread = sv.msgs.length - sv.read;
+  setText(pgN, v.mode === 'hist' ? `${v.idx + 1}/${sv.msgs.length}` : unread > 0 ? String(unread) : '');
+  setClass(pagerEl, 'unread', unread > 0);
+  setClass(pagerEl, 'idle', v.mode === 'idle');
+  setClass(pagerEl, 'hist', v.mode === 'hist');
+  // 竖着拿的手机：消息刚到、刚点过、正在一来一回的时候，顶栏下面弹出气泡
+  setClass(pagerEl, 'awake', v.mode !== 'idle' && (v.mode === 'say' || clock - pg.arrived < 6 || clock - pg.wake < 9));
+}
+// 点寻呼机：有没看的，这条算看过了（手机上气泡收着的话先打开）；没有的话往前翻一条，翻到头回到平时
+function pagerTap() {
+  const sv = game.state.save;
+  if (!has('pager') || game.state.phase === 'ready') return false;
+  audio.unlock();
+  unFresh('dk:pager');
+  if (tip?.at === 'pager') closeTip();
+  if (BUBBLE.matches && !pagerEl._c_awake && pg.view?.mode !== 'idle') { pg.wake = clock; audio.click(); return true; }
+  pg.wake = clock;
+  if (pg.say.length) { pg.say.length = 0; return true; }
+  if (sv.read < sv.msgs.length) { game.readMsg(); audio.click(); saveSoon(); return true; }
+  if (!sv.msgs.length) { toast('还没有消息'); return false; }
+  pg.hist = pg.hist < 0 ? sv.msgs.length - 1 : pg.hist - 1;
+  pg.histAt = clock;
+  audio.click();
+  return true;
+}
+function pagerReply(k) {
+  const v = pg.view;
+  if (!v?.re || !v.id) return false;
+  audio.unlock();
+  unFresh('dk:pager');
+  if (tip?.at === 'pager') closeTip();
+  return game.reply(v.id, k);
+}
+function onMsg() {
+  pg.arrived = clock; pg.hist = -1;
+  audio.pager();
+  if (!isCalm()) replay(pagerEl, 'buzz');
+  sdkCall(sdk => sdk?.device?.vibrate?.('light'));
+  saveSoon();
+}
+function onReply(e) {
+  const b = BEAT[e.id], [mine, theirs] = b.re[e.k];
+  pg.say = [{ by: 'me', text: mine, secs: 1.5 }, { by: b.by, text: theirs, secs: Math.max(4, theirs.length * 0.25) }];
+  pg.sayUntil = clock + 1.5;
+  pg.wake = clock;
+  audio.click();
+  saveSoon();
+}
+
+// 霓虹街：每栋楼一个按钮，招牌是那种卡的图标，窗户按一共赢过的电（数量级）一扇扇亮
+const blocksEl = $('blocks'), tkText = $('tk-text'), tkBox = $('ticker').querySelector('.tk'), sayEl = $('street-say');
+const hash2 = (a, b) => { const x = Math.sin(a * 127.1 + b * 311.7) * 43758.5453; return x - Math.floor(x); };
+const blds = STREET.map((b, i) => {
+  const el = document.createElement('button');
+  el.type = 'button'; el.className = 'bld'; el.title = b.name;
+  el.setAttribute('aria-label', b.name);
+  el.style.setProperty('--h', b.h); el.style.setProperty('--cols', b.cols);
+  if (b.sign >= 0) {
+    const t = b.sign < tiers.length ? tiers[b.sign] : goal, img = document.createElement('img');
+    img.className = 'sign'; img.alt = ''; img.src = iconDataUrl(BADGE[t.rule], 20, t.inkA, t.inkB);
+    el.style.setProperty('--ink', t.inkA);
+    el.append(img);
+  }
+  const wins = span('wins', '');
+  const ws = Array.from({ length: b.win }, () => wins.appendChild(document.createElement('i')));
+  el.append(wins);
+  el.addEventListener('click', () => { streetTap(i); el.blur(); });
+  blocksEl.append(el);
+  return { el, ws, th: ws.map((_, j) => (b.always ? -1 : 0.04 + 0.9 * hash2(i + 1, j + 1))), line: 0, lit: -1, sign: false, ink: b.sign >= 0 ? (b.sign < tiers.length ? tiers[b.sign] : goal).inkA : '#2ee6ff' };
+});
+let stLit = { lit: 0, all: 0 }, stAt = -1, sayUntil = 0;
+const tk = { i: -1, until: 0 };
+// 灰盒电力的车：通关以前，霓虹街出来以后时不时开过去一趟
+const van = document.createElement('button');
+van.type = 'button'; van.className = 'van'; van.title = '灰盒电力的车'; van.setAttribute('aria-label', '灰盒电力的车');
+van.innerHTML = '<svg viewBox="0 0 32 15" aria-hidden="true"><defs><linearGradient id="van-beam" x1="0" x2="1"><stop offset="0" stop-color="#fff3b0" stop-opacity="0.75"/><stop offset="1" stop-color="#fff3b0" stop-opacity="0"/></linearGradient></defs><path d="M27 6.5 L42 3 L42 13 L27 10.5Z" fill="url(#van-beam)"/><path d="M2 3.5Q2 2 3.5 2H18L24 6.5H26.5Q28 6.5 28 8V11.5H2Z" fill="#5d5873" stroke="#8f8ab0" stroke-width="0.8"/><path d="M18.6 3.3L22.6 6.5H17.6V3.3Z" fill="#1b1830"/><rect x="5" y="4" width="9" height="2.6" rx="0.6" fill="#1b1830"/><rect x="26.4" y="7.6" width="1.6" height="1.6" fill="#fff3b0"/><rect x="2" y="7" width="12" height="1.4" fill="#8f8ab0"/><circle cx="8" cy="12" r="2.4" fill="#0c0a1a" stroke="#8f8ab0" stroke-width="0.8"/><circle cx="22" cy="12" r="2.4" fill="#0c0a1a" stroke="#8f8ab0" stroke-width="0.8"/></svg>';
+blocksEl.append(van);
+const vanSt = { next: 18, line: 0 };
+van.addEventListener('animationend', () => van.classList.remove('drive'));
+van.addEventListener('click', ev => { ev.stopPropagation(); vanTap(); van.blur(); });
+function vanTap() {
+  if (!van.classList.contains('drive')) return '';
+  audio.unlock(); audio.tick(-6);
+  return streetSay(vanLines[vanSt.line++ % vanLines.length], '#8f8ab0', van);
+}
+function updateStreet() {
+  const sv = game.state.save, vis = has('street') && !streetEl.hidden;
+  if (vis && !sayEl.hidden && clock > sayUntil) sayEl.hidden = true;
+  if (vis && clock >= tk.until) nextNews();
+  if (vis && !sv.won && !reduced && game.state.phase === 'playing' && !hostPaused) {
+    vanSt.next -= clock - (vanSt.at ?? clock); vanSt.at = clock;
+    if (vanSt.next <= 0 && !van.classList.contains('drive')) {
+      vanSt.next = rand(40, 75);
+      van.style.setProperty('--to', blocksEl.clientWidth + 8 + 'px');
+      van.style.setProperty('--dur', (blocksEl.clientWidth / 26).toFixed(1) + 's');
+      replay(van, 'drive');
+    }
+  } else { vanSt.at = clock; if (sv.won && van.classList.contains('drive')) van.classList.remove('drive'); }      // 通关了：灰盒的车开走，不再来
+  if (stAt >= 0 && clock - stAt < 0.3) return;
+  stAt = clock;
+  const f = sv.won ? 1 : Math.min(0.97, Math.log10(1 + sv.totalPower) / Math.log10(goal.cost));
+  let lit = 0, all = 0;
+  blds.forEach((d, i) => {
+    const b = STREET[i], signOn = b.sign >= 0 && (sv.won || (b.sign < tiers.length && sv.top >= b.sign));      // 通关以后整条街的招牌都亮
+    if (b.sign >= 0) { all++; if (signOn) lit++; }
+    let n = 0;
+    d.ws.forEach((w, j) => { const on = b.onlyWon ? sv.won : d.th[j] <= f; all++; if (on) { lit++; n++; } if (vis) setClass(w, 'on', on); });
+    if (vis) {
+      if (signOn && !d.sign && d.lit >= 0) replay(d.el, 'flick');      // 招牌刚亮：像灯管一样闪几下
+      setClass(d.el, 'lit', signOn || (b.sign < 0 && n > 0));
+    }
+    d.sign = signOn; d.lit = n;
+  });
+  stLit = { lit, all };
+}
+// 点一栋楼：亮着的话冒一句它在干嘛（轮着说），黑着的说一句还黑着
+function streetTap(i) {
+  const d = blds[i], b = STREET[i];
+  if (!has('street') || streetEl.hidden) return '';
+  audio.unlock();
+  const on = d.sign || d.lit > 0;
+  audio.tick(on ? 4 : -4);
+  unFresh('dk:street');
+  if (tip?.at === 'street') closeTip();
+  return streetSay(on ? b.lines[d.line++ % b.lines.length] : b.dark || streetDark, d.ink, d.el);
+}
+// 街上冒一句话：气泡摆在那栋楼（那辆车）的正上方，不出霓虹街的框
+function streetSay(text, ink, el) {
+  sayEl.textContent = text;
+  sayEl.style.setProperty('--ink', ink);
+  sayEl.hidden = false;
+  const sr = streetEl.getBoundingClientRect(), r = el.getBoundingClientRect(), w = sayEl.offsetWidth;
+  sayEl.style.left = Math.max(w / 2 + 6, Math.min(sr.width - w / 2 - 6, r.left + r.width / 2 - sr.left)).toFixed(1) + 'px';
+  replay(sayEl, 'pop');
+  sayUntil = clock + Math.max(3.8, text.length * 0.2);
+  return text;
+}
+// 走字屏换下一条：条件满足的那几条轮着放
+function nextNews() {
+  const sv = game.state.save, list = NEWS.filter(n => n.when(sv));
+  if (!list.length) return;
+  tk.i = (tk.i + 1) % list.length;
+  tkText.textContent = list[tk.i].text.replace('{cards}', fmt(sv.cards)).replace('{best}', fmt(sv.best)).replace('{lit}', stLit.lit).replace('{all}', stLit.all).replace('{binned}', fmt(sv.binned)).replace('{zaps}', fmt(sv.zaps));
+  const dur = runMarquee(tkText, tkBox, 48);
+  tk.until = clock + (dur > 0 ? dur : 5.5);
+}
+
+// 电鳗缸：小电一直往前游，方向按两道正弦叠出来的转速慢慢变，快到缸壁就提前往中间拐；转速有上限，转弯半径不小于约 13（身子不会卷成一团）。
+// 身子是一串点，后面的一节一节跟着头走，画的时候加一道从头传到尾的波
+const eelBody = $('eel-body'), eelFin = $('eel-fin'), eelEye = $('eel-eye'), eelSay = $('eel-say'), eelCd = $('eel-cd');
+const EEL_N = 13, EEL_SEG = 3.7;
+const eel = { pts: Array.from({ length: EEL_N }, (_, i) => [56 - i * EEL_SEG, 33]), dir: Math.PI, ph1: rand(0, 6.28), ph2: rand(0, 6.28), side: 1, t: 0, excite: 0, happy: 0, sad: 0, idle: 0, asleep: false };
+const wrapAng = a => Math.atan2(Math.sin(a), Math.cos(a));
+function eelSees() { eel.idle = 0; eel.asleep = false; eel.excite = Math.min(1, eel.excite + 0.06); }      // 有人亲手刮：醒着，游得欢一点
+function eelCheers(size) {      // 中奖往上一蹿；爆表的话隔着玻璃放一道电
+  if (!has('eel') || eelEl.hidden) return;
+  eel.happy = [0.6, 0.8, 1.1][size - 1] || 0.6; eel.idle = 0; eel.asleep = false;
+  if (size >= 3) { replay(eelEl, 'zap'); addArc(desk.eel.x, desk.eel.y, pose.cx + rand(-0.3, 0.3) * pose.hw, pose.cy - pose.hh * 0.6, CYAN, { w: 2.2, life: 0.4, jag: 0.3 }); }
+}
+// 一串点 → 平滑的线（每两个点的中点之间用二次曲线连）
+const smoothPath = pts => {
+  let d = `M${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`;
+  for (let i = 1; i < pts.length - 1; i++) d += `Q${pts[i][0].toFixed(1)} ${pts[i][1].toFixed(1)} ${((pts[i][0] + pts[i + 1][0]) / 2).toFixed(1)} ${((pts[i][1] + pts[i + 1][1]) / 2).toFixed(1)}`;
+  const l = pts[pts.length - 1];
+  return d + `L${l[0].toFixed(1)} ${l[1].toFixed(1)}`;
+};
+function updateEel(dt) {
+  if (!has('eel') || eelEl.hidden) return;
+  const s = game.state, e = s.eel, calm = isCalm(), over = s.over.t > 0;
+  dt = Math.min(dt, 0.05);
+  if (s.phase === 'playing' && !hostPaused) { eel.t += dt; eel.idle += dt; }
+  if (eel.idle > config.eelSleep) eel.asleep = true;
+  eel.excite = Math.max(0, eel.excite - dt * 0.7);
+  eel.happy = Math.max(0, eel.happy - dt); eel.sad = Math.max(0, eel.sad - dt);
+  const h = eel.pts[0], ex = eel.excite;
+  const sp = (eel.asleep ? 4 : 11 + 20 * ex + (over ? 20 : 0) + (eel.happy > 0 ? 30 : 0)) * (calm ? 0.6 : 1);
+  const maxW = eel.asleep ? 0.5 : 1.0 + 0.8 * ex + (over ? 0.6 : 0) + (eel.happy > 0 ? 1.2 : 0);
+  let w = (eel.asleep ? 0.25 : 0.55 + 0.3 * ex) * Math.sin(eel.t * 0.9 + eel.ph1) + 0.35 * Math.sin(eel.t * 2.3 + eel.ph2);
+  // 睡着了贴着缸底慢慢来回；中奖往水面蹿；没中往下沉
+  let pull = null;
+  if (eel.asleep) { if ((eel.side > 0 && h[0] > 60) || (eel.side < 0 && h[0] < 18)) eel.side *= -1; pull = [eel.side > 0 ? 66 : 12, 49]; }
+  else if (eel.happy > 0) pull = [h[0] + Math.cos(eel.dir) * 10, 19];
+  else if (eel.sad > 0) pull = [h[0] + Math.cos(eel.dir) * 10, 48];
+  if (pull) w += 2.2 * wrapAng(Math.atan2(pull[1] - h[1], pull[0] - h[0]) - eel.dir);
+  const ax = h[0] + Math.cos(eel.dir) * 9, ay = h[1] + Math.sin(eel.dir) * 9;
+  if (ax < 11 || ax > 67 || ay < 15 || ay > 51) w += 3 * (Math.sign(wrapAng(Math.atan2(33 - h[1], 39 - h[0]) - eel.dir)) || 1);
+  eel.dir = wrapAng(eel.dir + Math.max(-maxW, Math.min(maxW, w)) * dt);
+  h[0] = Math.max(6, Math.min(72, h[0] + Math.cos(eel.dir) * sp * dt)); h[1] = Math.max(11, Math.min(54, h[1] + Math.sin(eel.dir) * sp * dt));
+  for (let i = 1; i < EEL_N; i++) { const a = eel.pts[i - 1], b = eel.pts[i], ex = b[0] - a[0], ey = b[1] - a[1], l = Math.hypot(ex, ey) || 1; b[0] = a[0] + ex / l * EEL_SEG; b[1] = a[1] + ey / l * EEL_SEG; }
+  // 画：每一节往身子的侧面偏一点，偏多少是一道从头传到尾的正弦波，越往尾巴越大
+  const amp = (eel.asleep ? 0.5 : 1.3 + 1.2 * eel.excite) * (calm ? 0.6 : 1), ph = eel.t * (eel.asleep ? 2.5 : 7 + 6 * eel.excite);
+  const wavy = eel.pts.map((p, i) => {
+    const a = eel.pts[Math.max(0, i - 1)], b = eel.pts[Math.min(EEL_N - 1, i + 1)], tx = a[0] - b[0], ty = a[1] - b[1], tl = Math.hypot(tx, ty) || 1;
+    const off = amp * (i / (EEL_N - 1)) * Math.sin(ph - i * 0.75);
+    return [p[0] - ty / tl * off, p[1] + tx / tl * off];
+  });
+  eelBody.setAttribute('d', smoothPath(wavy));
+  // 背鳍：沿着身子中段，往背那一侧偏 2.6
+  const fin = wavy.slice(2, EEL_N - 2).map((p, k) => { const i = k + 2, a = wavy[i - 1], b = wavy[i + 1], tx = a[0] - b[0], ty = a[1] - b[1], tl = Math.hypot(tx, ty) || 1, up = tx >= 0 ? 1 : -1; return [p[0] + ty / tl * 2.6 * up, p[1] - tx / tl * 2.6 * up]; });
+  eelFin.setAttribute('d', smoothPath(fin));
+  const n = wavy[1], fx = wavy[0][0] - n[0], fy = wavy[0][1] - n[1], fl = Math.hypot(fx, fy) || 1, up = fx >= 0 ? 1 : -1;
+  eelEye.setAttribute('cx', (wavy[0][0] - fx / fl * 0.3 + fy / fl * 1.2 * up).toFixed(1));
+  eelEye.setAttribute('cy', (wavy[0][1] - fy / fl * 0.3 - fx / fl * 1.2 * up).toFixed(1));
+  eelEye.setAttribute('ry', eel.asleep ? '0.35' : e.mad > 0 ? '0.8' : '1.3');
+  setClass(eelEl, 'ready', e.cd <= 0 && e.mad <= 0 && !eel.asleep); setClass(eelEl, 'asleep', eel.asleep); setClass(eelEl, 'mad', e.mad > 0); setClass(eelEl, 'joy', over && !calm && e.mad <= 0);      // 生气的时候不变彩虹，红着
+  const kq = (e.cd > 0 ? 1 - e.cd / config.eelRest : 1).toFixed(2);
+  if (eelCd._k !== kq) { eelCd._k = kq; eelCd.style.setProperty('--k', kq); }
+  setText(eelSay, e.mad > 0 ? '哼' : eel.asleep ? 'Zz' : '');
+}
+function tapEel() {
+  if (!has('eel') || game.state.phase !== 'playing' || hostPaused || !$('settings').hidden) return false;
+  audio.unlock();
+  if (eel.asleep) eel.happy = 0.3;
+  eel.idle = 0; eel.asleep = false;
+  unFresh('dk:eel');
+  if (tip?.at === 'eel') closeTip();
+  return game.tapEel().ok;
+}
+// 小电放电：缸里一亮，火花从缸里飞去计数器
+function onEelZap(e) {
+  const b = desk.eel, d = view.dpr, gr = grain();
+  replay(eelEl, 'zap');
+  audio.eelZap();
+  eel.happy = 0.5; eel.excite = 1;
+  inFlight.spark += e.spark;
+  after(0.55, () => { inFlight.spark = Math.max(0, inFlight.spark - e.spark); replay($('res-spark'), 'pulse'); });
+  for (let i = 0, n = amount(Math.min(8, 3 + e.spark / 4)); i < n; i++) {
+    const a = rand(0, 6.28), sp = rand(40, 140) * d;
+    renderer.spawn(2, b.x * d, b.y * d, Math.cos(a) * sp, Math.sin(a) * sp, rand(0.45, 0.7), rand(5, 8) * gr, [...CYAN, 0.95], dest.spark[0], dest.spark[1]);
+  }
+  addArc(b.x, b.y - desk.ds * 0.3, dest.spark[0] / d, dest.spark[1] / d, CYAN, { w: 2, life: 0.35, jag: 0.25 });
+  floatText(`+${fmt(e.spark)} 火花`, b.x, b.y - desk.ds / 2 - 2, 'hint');
+  flashScreen(0.08, CYAN);
+  saveSoon();
+}
+// 重新开始、读档以后：三样小组件回到平时
+function resetWidgets() {
+  pg.say.length = 0; pg.hist = -1; pg.key = ''; pg.view = null; pg.arrived = pg.wake = -99;
+  sayEl.hidden = true; tk.i = -1; tk.until = 0; stAt = -1;
+  van.classList.remove('drive'); vanSt.next = 18; vanSt.at = undefined;
+  Object.assign(eel, { asleep: false, idle: 0, happy: 0, sad: 0, excite: 0 });
+}
+
 // ---------- 给验收工具用的接口 ----------
 const phaseNow = () => (booted ? game.state.phase : 'loading');
 function tierIndex(v) {
@@ -1661,7 +1997,10 @@ window.__omGame = {
       levels: { ...s.save.lv }, selected: tiers[s.save.sel].id, combo: s.combo.n, overload: s.over.t > 0, top: s.save.top, won: s.save.won,
       unlocked: unlocks.filter(u => has(u.id)).map(u => u.id), reach: s.save.reach, tip: tip ? tip.name : null, tipsWaiting: tipQ.length + pending.length,
       auto: !!s.save.auto, coil: Math.round(s.save.coil * 1000) / 1000, zaps: s.save.zaps, binned: s.save.binned, binStreak: s.bin.streak, held: !!grab,
-      desk: { mode: desk.mode, dealer: has('auto') ? [Math.round(desk.dealer.x), Math.round(desk.dealer.y)] : null, bin: has('bin') ? [Math.round(desk.bin.x), Math.round(desk.bin.y), Math.round(desk.bin.r)] : null, coil: has('coil') ? [Math.round(desk.coil.x), Math.round(desk.coil.y)] : null },
+      desk: { mode: desk.mode, dealer: has('auto') ? [Math.round(desk.dealer.x), Math.round(desk.dealer.y)] : null, bin: has('bin') ? [Math.round(desk.bin.x), Math.round(desk.bin.y), Math.round(desk.bin.r)] : null, coil: has('coil') ? [Math.round(desk.coil.x), Math.round(desk.coil.y)] : null, eel: has('eel') ? [Math.round(desk.eel.x), Math.round(desk.eel.y)] : null },
+      pager: has('pager') ? { msgs: s.save.msgs.length, read: s.save.read, unread: s.save.msgs.length - s.save.read, beat: s.save.beat, last: s.save.msgs[s.save.msgs.length - 1] ?? null, mode: pg.view?.mode ?? null, id: pg.view?.id ?? null, from: pg.view?.by ?? null, text: pg.view?.text ?? '', re: !!pg.view?.re, replied: { ...s.save.re }, awake: !!pagerEl._c_awake } : null,
+      street: has('street') ? { lit: stLit.lit, all: stLit.all, signs: blds.filter(d => d.sign).length, say: sayEl.hidden ? '' : sayEl.textContent, news: tkText.textContent, van: van.classList.contains('drive') } : null,
+      eel: has('eel') ? { rest: Math.round(s.eel.cd * 10) / 10, mad: Math.round(s.eel.mad * 10) / 10, gifts: s.save.eelGifts, asleep: eel.asleep } : null,
       card: c ? { tier: c.tier.id, state: c.state, opened: c.board.openCount, cells: c.data.cells.length, serial: c.data.serial, charged: c.data.charged } : null,
       cardRect: { x: Math.round(rest.cx - rest.hw), y: Math.round(rest.cy - rest.hh), w: Math.round(rest.hw * 2), h: Math.round(rest.hh * 2) },
       renderer: renderer?.kind ?? 'none',
@@ -1691,8 +2030,15 @@ window.__omGame = {
         return true;
       }
       case 'skip': return game.skip();
+      case 'closeTip': if (!tip) return false; closeTip(); return true;      // 试玩脚本用：关掉现在这张提示卡
       case 'zap': return fireCoil();
       case 'toss': return !grab && tossToBin(a.hit !== false, a.clean === true);      // 不经过手势，直接送进（或送偏）回炉口
+      case 'pager': return pagerTap();
+      case 'reply': return pagerReply(num(a.k) ?? 0);
+      case 'eel': return tapEel();
+      case 'street': return has('street') && !!streetTap(Math.max(0, Math.min(STREET.length - 1, num(a.i) ?? 0)));
+      case 'news': if (!has('street')) return false; nextNews(); return true;
+      case 'van': if (!has('street') || game.state.save.won) return false; vanSt.next = 0; return true;      // 叫车马上开过来一趟
       case 'upgrade': return buyUpgrade(String(a.kind));
       case 'toggle': return game.toggle(String(a.key));
       case 'buyGoal': return buyGoalNow();

@@ -1,12 +1,14 @@
-// 刮出火花 · 自测：用固定种子另开几局，把开局、刮卡、结算、连击、过载、保底、高压卡、升级、逐步解锁、回炉口、放电线圈、发卡机、通关、重开各走一遍。
+// 刮出火花 · 自测：用固定种子另开几局，把开局、刮卡、结算、连击、过载、保底、高压卡、升级、逐步解锁、回炉口、放电线圈、发卡机、电鳗缸、剧情消息、通关、重开各走一遍。
 // 不碰正在玩的那一局，也不碰 DOM，所以浏览器和 Node 里都能跑。
 import { config, tiers, goal, upgrades, unlocks, upGate, unlockGap } from './config.js';
 import { createGame as newGame, normalizeSave, defaultSave } from './game.js';
+import { beats, sides, storyGap } from './story.js';
 import { makeRng, generateCard, evaluateCard, upgradeCost, expectedReturn, allTiers, winSize } from './rules.js';
 
 const finite = v => typeof v === 'number' && Number.isFinite(v);
 export function saveIsFinite(sv) {
-  return ['power', 'spark', 'totalPower', 'cards', 'wins', 'best', 'charged', 'top', 'time', 'serial', 'binned', 'zaps', 'coil'].every(k => finite(sv[k]) && sv[k] >= 0) && sv.coil <= 1 && finite(sv.binAt) && sv.binAt >= -1
+  return ['power', 'spark', 'totalPower', 'cards', 'wins', 'best', 'charged', 'top', 'time', 'serial', 'binned', 'zaps', 'coil', 'read', 'beat', 'msgT', 'eelGifts', 'eelCd', 'eelMad'].every(k => finite(sv[k]) && sv[k] >= 0) && sv.coil <= 1 && finite(sv.binAt) && sv.binAt >= -1
+    && finite(sv.wonAt) && sv.wonAt >= -1 && Array.isArray(sv.msgs) && sv.read <= sv.msgs.length && sv.beat <= beats.length
     && Object.values(sv.lv).every(v => finite(v) && v >= 0) && sv.streak.every(v => finite(v) && v >= 0);
 }
 
@@ -213,8 +215,10 @@ export function runLogicTests() {
     scratchAll(g); wait(g, 3); toActive(g);
     const onTable = g.state.card?.index === -1 && g.state.card.tier.id === goal.id;
     const paid = g.state.save.power < goal.cost;
+    const sv0 = g.state.save;
+    sv0.msgs.push('m14'); sv0.read = sv0.msgs.length - 1;      // 「够了，买下总闸」还没看就去刮了
     scratchAll(g);
-    const won = g.state.phase === 'win' && g.state.save.won === true;
+    const won = g.state.phase === 'win' && g.state.save.won === true && sv0.read === sv0.msgs.length && sv0.wonAt === sv0.cards;
     const resumed = g.resume() && g.state.phase === 'playing';
     wait(g, 2);
     const endless = !!g.state.card && g.state.card.index >= 0;
@@ -245,6 +249,7 @@ export function runLogicTests() {
       if (!seen.includes('combo') && s.combo.n > 0) noCombo = false;
       if (!seen.includes('charged') && s.card?.data.charged) noCharged = false;
       sv.spark += 30; sv.totalPower += 60;                     // 让带资源条件的那几项也按张数放出来
+      if (sv.cards >= 12) sv.top = Math.max(sv.top, 2);        // 买过一张「幸运数字」：霓虹街要用
       one();
       if (!autoAt && seen.includes('auto')) { autoAt = sv.cards; dealerKnown = sv.hints.dealer === 1; }      // 放出来的那一刻就记下：中途刷新也不会误报「搬到桌面上了」
     }
@@ -252,7 +257,9 @@ export function runLogicTests() {
     const byCards = unlocks.filter(u => u.when.cards != null).map(u => u.id);
     const inOrder = seen.filter(id => byCards.includes(id)).join() === byCards.join() && unlocks.every(u => seen.filter(id => id === u.id).length === 1);
     const autoOk = autoAt > 0 && s.card != null;                // 「自动续卡」放出来以后，下一张自己上
-    const spaced = at.every((c, i) => i === 0 || c - at[i - 1] >= unlockGap);
+    // 不占间隔的（寻呼机）不算；别的两两之间至少隔 unlockGap 张
+    const paid = at.filter((c, i) => !unlocks.find(u => u.id === seen[i]).free);
+    const spaced = paid.every((c, i) => i === 0 || c - paid[i - 1] >= unlockGap) && at[seen.indexOf('pager')] === unlocks.find(u => u.id === 'pager').when.cards;
     const chargedAt = at[seen.indexOf('charged')];
     const opened = Object.keys(upgrades).every(k => g.upOpen(k)) && sv.un.goal === 1;
     const covered = Object.keys(upgrades).every(k => unlocks.some(u => u.id === upGate[k]));
@@ -369,9 +376,11 @@ export function runLogicTests() {
     const seen = [], at = [];
     const note = g => { for (const e of g.drain()) if (e.type === 'feature') { seen.push(e.id); at.push(g.state.save.cards); } };
     prev.start(); note(prev);
-    const none = seen.length === 0 && !prev.has('bin') && !prev.has('coil') && prev.has('auto');
-    for (let i = 0; i < 8; i++) { toActive(prev); scratchAll(prev); note(prev); for (let k = 0; k < 200 && prev.state.card?.state !== 'active' && prev.state.card?.state !== 'enter'; k++) prev.tick(STEP); note(prev); }
-    const stepwise = seen.join() === 'bin,coil' && at[1] - at[0] >= unlockGap && !prev.state.save.hints.bin;
+    const none = seen.length === 0 && !prev.has('bin') && !prev.has('coil') && !prev.has('pager') && prev.has('auto');
+    for (let i = 0; i < 10; i++) { toActive(prev); scratchAll(prev); note(prev); for (let k = 0; k < 200 && prev.state.card?.state !== 'active' && prev.state.card?.state !== 'enter'; k++) prev.tick(STEP); note(prev); }
+    // 寻呼机不占间隔，刮完第一张就来；回炉口、线圈、霓虹街、电鳗缸照常隔着放
+    const want = unlocks.filter(u => u.since).map(u => u.id), gaps = at.slice(2).map((c, i) => c - at[i + 1]);
+    const stepwise = seen.join() === want.join() && at[0] === 41 && gaps.every(g => g >= unlockGap) && !prev.state.save.hints.bin;
     // 回炉口是在某张卡刮完的那一刻放出来的：那张卡还甩不了（回炉口要等它走了才摆上桌），下一张起才行
     const later = newGame({ seed: 95, save: { ...d, cards: 40, un: Object.fromEntries(had.map(k => [k, 1])), unAt: 30, hints: { scratch: 1, rack: 1, edge: 1 } } });
     later.start(); toActive(later); scratchAll(later);
@@ -392,10 +401,139 @@ export function runLogicTests() {
     // 更早的（没有解锁记录的）老存档：别的悄悄补齐，这两样也留着照常提示
     const old = newGame({ seed: 94, save: { v: d.v, power: 900, spark: 5, totalPower: 2600, cards: 31, wins: 12, top: 2, lv: { edge: 3, size: 1, luck: 0, motor: 0 }, sel: 0 } });
     old.start();
-    const quiet = old.drain().every(e => e.type !== 'feature') && old.has('auto') && !old.has('bin') && !old.has('coil') && !old.state.save.hints.bin && !old.state.save.hints.dealer && old.state.save.hints.scratch === 1;
-    const since = unlocks.filter(u => u.since).map(u => u.id).join() === 'bin,coil';
+    const quiet = old.drain().every(e => e.type !== 'feature') && old.has('auto') && ['bin', 'coil', 'pager', 'street', 'eel'].every(id => !old.has(id)) && !old.state.save.hints.bin && !old.state.save.hints.dealer && old.state.save.hints.scratch === 1;
+    const since = unlocks.filter(u => u.since).map(u => u.id).join() === 'pager,bin,coil,street,eel';
     const ok = none && stepwise && quiet && since && notYet && learns && skips && nextOne;
-    return { pass: ok, detail: ok ? `老存档读进来不会悄悄多出东西：回炉口、放电线圈在第 ${at.join('、')} 张后先后放出来，各提示一次；回炉口从放出来的下一张卡起才能甩` : `没过：${JSON.stringify({ none, stepwise, quiet, since, notYet, learns, skips, nextOne, seen, at })}` };
+    return { pass: ok, detail: ok ? `老存档读进来不会悄悄多出东西：${seen.join('、')} 在第 ${at.join('、')} 张后先后放出来，各提示一次；回炉口从放出来的下一张卡起才能甩` : `没过：${JSON.stringify({ none, stepwise, quiet, since, notYet, learns, skips, nextOne, seen, at })}` };
+  });
+
+  check('story_arrives_in_order', () => {
+    // 寻呼机放出来之前一条都不来
+    const pre = newGame({ seed: 71 });
+    pre.start(); toActive(pre);
+    let quietBefore = true;
+    for (let i = 0; i < 20 / STEP; i++) { pre.tick(STEP); if (pre.drain().some(e => e.type === 'msg')) quietBefore = false; }
+    quietBefore = quietBefore && pre.state.save.msgs.length === 0 && !pre.has('pager');
+    // 条件一下子全满足：还是按顺序一条一条来，两条之间至少隔 storyGap 秒；主线发完才轮到支线
+    const g = createGame({ seed: 72 }), s = g.state, sv = s.save, got = [], times = [];
+    let twoAtOnce = false;
+    const run = sec => { for (let i = 0; i < sec / STEP; i++) { g.tick(STEP); const m = g.drain().filter(e => e.type === 'msg'); if (m.length > 1) twoAtOnce = true; for (const e of m) { got.push(e.id); times.push(sv.time); } } };
+    g.start(); toActive(g); run(1);
+    const first = got.join() === 'm1';
+    const replied = g.reply('m1', 1) && sv.re.m1 === 1 && sv.read === 1 && !g.reply('m1', 0) && !g.reply('m2', 0) && !g.readMsg();
+    Object.assign(sv, { top: 5, totalPower: 3e6, power: 6e6, cards: 30 });
+    run(beats.filter(b => !b.post).length * storyGap + 4);
+    const mains = beats.filter(b => !b.post).map(b => b.id);
+    const ordered = got.join() === [...mains, 's-eel'].join();
+    const spaced = times.every((t, i) => i === 0 || t - times[i - 1] >= storyGap - 1e-6);
+    // 看消息：一条一条往后翻，翻完就停
+    let reads = 0;
+    while (g.readMsg()) reads++;
+    const readAll = reads === got.length - 1 && sv.read === sv.msgs.length;
+    // 通关以后：后记按顺序来；「通关以后又刮了 20 张」那条要等张数到了
+    Object.assign(sv, { won: true, wonAt: sv.cards });
+    got.length = 0; times.length = 0;
+    run(beats.filter(b => b.post).length * storyGap + 4);
+    const post = got.join() === beats.filter(b => b.post).map(b => b.id).join();
+    sv.cards += 20; run(storyGap + 1);
+    const p20 = got[got.length - 1] === 's-p20';
+    // 通关前没来得及发的主线，通关以后就跳过，直接发后记
+    const skip = createGame({ seed: 73 }), ss = skip.state.save;
+    skip.start(); toActive(skip);
+    for (let i = 0; i < 1 / STEP; i++) skip.tick(STEP);
+    skip.drain();
+    Object.assign(ss, { won: true, wonAt: ss.cards });
+    const sk = [];
+    for (let i = 0; i < (storyGap + 1) / STEP; i++) { skip.tick(STEP); for (const e of skip.drain()) if (e.type === 'msg') sk.push(e.id); }
+    const skips = ss.msgs.join() === 'm1,e1' && sk.join() === 'e1' && ss.beat === beats.findIndex(b => b.id === 'e1') + 1;
+    // 存档读回来一样
+    const round = JSON.stringify(normalizeSave(JSON.parse(JSON.stringify(sv)))) === JSON.stringify(sv);
+    const why = Object.entries({ quietBefore, first, replied, ordered, spaced, twoAtOnce: !twoAtOnce, readAll, post, p20, skips, round }).filter(([, v]) => !v).map(([k]) => k).join();
+    return { pass: !why, detail: why ? `没过：${why}（${sv.msgs.join()}）` : `寻呼机放出来之前不来消息；主线 ${mains.length} 条按顺序、每条至少隔 ${storyGap} 秒；回复记下来；通关后发后记，没发完的主线跳过` };
+  });
+
+  check('old_save_story_catch_up', () => {
+    const d = defaultSave(), had = ['rack', 'shop', 'auto', 'bin', 'combo', 'size', 'coil', 'luck', 'charged', 'motor', 'goal', 'hover'];
+    // 上一版（有解锁记录、没有剧情）的存档：走过的剧情悄悄记进记录，只有最近一条主线算没看；寻呼机照常带提示放出来
+    const raw = { ...d, power: 50000, spark: 30, totalPower: 90000, cards: 120, top: 3, sel: 0, reach: 3, time: 900, un: Object.fromEntries(had.map(k => [k, 1])), unAt: 120, hints: { scratch: 1, rack: 1, edge: 1 } };
+    delete raw.msgs; delete raw.read; delete raw.beat; delete raw.msgT; delete raw.re; delete raw.flags; delete raw.wonAt; delete raw.eelGifts;
+    const g = newGame({ seed: 81, save: raw }), sv = g.state.save;
+    g.start();
+    const quiet = g.drain().every(e => e.type !== 'msg' && e.type !== 'feature') && !g.has('pager');
+    const want = ['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 's-100', 'm8'];
+    const caught = sv.msgs.join() === want.join() && sv.read === want.length - 1 && sv.beat === 8;
+    const evs = [];
+    toActive(g); scratchAll(g);
+    for (let i = 0; i < 12 / STEP; i++) { g.tick(STEP); evs.push(...g.drain()); }
+    const pager = evs.some(e => e.type === 'feature' && e.id === 'pager') && !evs.some(e => e.type === 'msg') && sv.msgs.length === want.length;
+    // 更早的（没有解锁记录的）老存档也一样补
+    const older = newGame({ seed: 82, save: { v: d.v, power: 900, spark: 5, totalPower: 2600, cards: 31, wins: 12, top: 2, lv: { edge: 3, size: 1, luck: 0, motor: 0 }, sel: 0 } });
+    const olderOk = older.state.save.msgs.join() === 'm1,m2,m3,m4,m5,m6' && older.state.save.read === 5;
+    // 一张都没刮过的：什么都不补
+    const blank = newGame({ seed: 83, save: { v: d.v, power: 20 } });
+    const blankOk = blank.state.save.msgs.length === 0 && blank.state.save.read === 0;
+    const why = Object.entries({ quiet, caught, pager, olderOk, blankOk }).filter(([, v]) => !v).map(([k]) => k).join();
+    return { pass: !why, detail: why ? `没过：${why}（${sv.msgs.join()} / ${older.state.save.msgs.join()}）` : `老存档读进来补上已经走过的 ${want.length} 条消息，只留最近一条没看；寻呼机照常带提示放出来，不会一下子来一串` };
+  });
+
+  check('story_edge_cases', () => {
+    // 一到五百万就买总闸的人：手里的电花掉了，最后两条照样来（总闸上桌也算）
+    const g = createGame({ seed: 74 }), sv = g.state.save, got = [];
+    g.start(); toActive(g); g.drain();
+    const i13 = beats.findIndex(b => b.id === 'm13');
+    Object.assign(sv, { beat: i13, msgs: beats.slice(0, i13).map(b => b.id), read: i13, msgT: sv.time - storyGap - 1, power: 1000, flags: { goal: 1 } });
+    for (let i = 0; i < (storyGap * 2 + 2) / STEP; i++) { g.tick(STEP); for (const e of g.drain()) if (e.type === 'msg') got.push(e.id); }
+    const lastTwo = got.slice(0, 2).join() === 'm13,m14';
+    // 通关以后才读到有剧情的版本：走过的都算看过，后记不会排在一条通关前的话后面
+    const d = defaultSave(), raw = { ...d, power: 3.5e6, totalPower: 9e6, cards: 400, top: 5, won: true, time: 3000, un: { rack: 1, shop: 1, goal: 1 } };
+    delete raw.msgs; delete raw.read; delete raw.beat; delete raw.msgT; delete raw.re; delete raw.flags; delete raw.wonAt;
+    const won = newGame({ seed: 75, save: raw }).state.save;
+    const wonRead = won.msgs.length > 0 && won.read === won.msgs.length;
+    // 坏存档里混进 'constructor' 这种 id：丢掉，主线进度还是个数
+    const bad = normalizeSave({ ...defaultSave(), cards: 5, msgs: ['m1', 'constructor', 'toString', '__proto__'], read: 4, beat: 1 });
+    const noNaN = bad.msgs.join() === 'm1' && bad.beat === 1 && bad.read === 1 && saveIsFinite(bad);
+    // 电鳗刚放过电就刷新页面：还在歇，不能白拿一次；生气也接着生
+    const e1 = createGame({ seed: 76 });
+    e1.start(); toActive(e1); e1.drain();
+    e1.tapEel(); wait(e1, 2);
+    const back = newGame({ seed: 77, save: normalizeSave(JSON.parse(JSON.stringify(e1.state.save))) });
+    back.unlockAll(); back.start();
+    const rested = back.state.eel.cd > config.eelRest - 3 && back.tapEel().why === 'rest';
+    const why = Object.entries({ lastTwo, wonRead, noNaN, rested }).filter(([, v]) => !v).map(([k]) => k).join();
+    return { pass: !why, detail: why ? `没过：${why}（${got.join()} / read ${won.read}/${won.msgs.length} / ${JSON.stringify({ msgs: bad.msgs, beat: bad.beat })}）` : '买下总闸以后最后两条照样来；通关的老存档补剧情全算看过；坏 id 不会带出 NaN；刷新页面电鳗接着歇' };
+  });
+
+  check('eel_gives_sparks_then_rests', () => {
+    const locked = newGame({ seed: 91 });
+    locked.start();
+    const lockedNo = locked.tapEel().why === 'locked';
+    const g = createGame({ seed: 92 }), s = g.state, sv = s.save, evs = [];
+    const idle = createGame({ seed: 90 });
+    const phaseNo = idle.tapEel().why === 'phase';
+    const run = sec => { for (let i = 0; i < sec / STEP; i++) { g.tick(STEP); evs.push(...g.drain()); } };
+    g.start(); toActive(g); g.drain();
+    const before = sv.spark, want = Math.max(config.eelMin, Math.round(s.card.tier.spark * config.eelShare));
+    const r1 = g.tapEel(); evs.push(...g.drain());
+    const gives = r1.ok && r1.spark === want && sv.spark === before + want && sv.eelGifts === 1 && evs.some(e => e.type === 'eelZap' && e.spark === want);
+    // 歇着的时候敲：不给；2.5 秒里敲满 3 下，生气 8 秒
+    const r2 = g.tapEel(); run(0.5);
+    const r3 = g.tapEel(); run(0.5);
+    const r4 = g.tapEel(); evs.push(...g.drain());
+    const rests = !r2.ok && r2.why === 'rest' && !r3.ok && r3.why === 'rest' && sv.spark === before + want;
+    const mad = !r4.ok && r4.why === 'mad' && evs.some(e => e.type === 'eelMad') && sv.flags.mad === 1 && s.eel.mad > 0;
+    run(config.eelMadTime - 1);
+    const stillMad = g.tapEel().why === 'mad';
+    run(1.2);
+    const calm = s.eel.mad === 0;
+    // 歇满 eelRest 秒：响一声「好了」，又能敲
+    evs.length = 0;
+    run(config.eelRest - config.eelMadTime);
+    const ready = evs.some(e => e.type === 'eelReady') && s.eel.cd === 0 && g.tapEel().ok && sv.eelGifts === 2;
+    // 重新开始：小电也重新开始
+    g.reset();
+    const fresh = s.eel.cd === 0 && s.eel.mad === 0;
+    const why = Object.entries({ lockedNo, phaseNo, gives, rests, mad, stillMad, calm, ready, fresh }).filter(([, v]) => !v).map(([k]) => k).join();
+    return { pass: !why, detail: why ? `没过：${why}` : `敲一下给 ${want} 火花（这张卡火花的 ${config.eelShare * 100}%），歇 ${config.eelRest} 秒；歇着时连敲 ${config.eelMadTaps} 下它生气 ${config.eelMadTime} 秒` };
   });
 
   check('old_saves_keep_what_they_had', () => {
